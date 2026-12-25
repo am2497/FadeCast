@@ -5,6 +5,7 @@ except that a customer's needs score gives them a head start of up to 20 minutes
 Customers never see a score; staff see the score and the needs so they can help.
 """
 
+import html
 from datetime import datetime, timedelta
 
 import streamlit as st
@@ -144,7 +145,7 @@ def public_queue(db, tz, user, services):
                                    format_func=lambda s: f"{s['name']} · £{float(s['price']):.0f} · {s['duration_minutes']} min")
             choice = st.selectbox("Barber", [None] + barbers,
                                   format_func=lambda b: "Any barber (quickest)" if b is None else b["name"])
-            if st.form_submit_button("Join the queue", type="primary", use_container_width=True):
+            if st.form_submit_button("Join the queue", type="primary", width="stretch"):
                 b, t = next_free(free_at, blocks, service["duration_minutes"], choice["id"] if choice else None)
                 if t + timedelta(minutes=service["duration_minutes"]) > hours[1]:
                     st.error("Sorry, there is no time left today for that. Please book for another day.")
@@ -195,7 +196,7 @@ def today_page(db, tz, profile_id, is_owner=False):
         start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
         rows = db.table("bookings").select(
             "id, start_time, status, is_walk_in, walk_in_name, barber_id, created_at, needs, age_years, "
-            "services(name), profiles(full_name)") \
+            "customer_id, checked_in_at, services(name), profiles(full_name)") \
             .gte("start_time", start_of_day.isoformat()) \
             .lt("start_time", (start_of_day + timedelta(days=1)).isoformat()) \
             .order("start_time").execute().data
@@ -204,6 +205,14 @@ def today_page(db, tz, profile_id, is_owner=False):
         def who(r):
             name = r["walk_in_name"] if r["is_walk_in"] else ((r.get("profiles") or {}).get("full_name") or "Customer")
             return (name or "Walk-in").removeprefix("Demo: ")
+
+        def arrival(r):
+            """A badge saying whether a customer has checked in with the QR code."""
+            if not r or (r.get("is_walk_in") and not r.get("customer_id")):
+                return ""  # added by staff at the counter, so they are here
+            if r.get("checked_in_at"):
+                return f":green-badge[Arrived {_ts(r['checked_in_at'], tz).strftime('%H:%M')}]"
+            return ":gray-badge[Not checked in]" if not r.get("is_walk_in") else ":gray-badge[On the way]"
 
         def act(booking_id, status, barber=None):
             try:
@@ -224,7 +233,7 @@ def today_page(db, tz, profile_id, is_owner=False):
                 st.markdown('<div class="fc-tag">IN THE CHAIR</div>', unsafe_allow_html=True)
                 st.subheader(who(r))
                 st.write((r.get("services") or {}).get("name", ""))
-                if st.button("Finished", key=f"fin_{r['id']}", type="primary", use_container_width=True):
+                if st.button("Finished", key=f"fin_{r['id']}", type="primary", width="stretch"):
                     act(r["id"], "finished")
 
         # who this barber should see next: their next booking, or the walk-in the plan gives them
@@ -242,14 +251,16 @@ def today_page(db, tz, profile_id, is_owner=False):
                 else:
                     detail += f" · walk-in, waiting {minutes_until(now, w['created_at'])} min"
                 st.write(detail)
+                if arrival(r):
+                    st.markdown(arrival(r))
                 need = needs_text(r, labels)
                 if need:
                     st.markdown(" ".join(f":orange-badge[{n}]" for n in need.split(", ")))
                 c1, c2 = st.columns([3, 1])
                 if c1.button(f"Start with {me['name']}", key=f"next_{r['id']}", type="primary",
-                             use_container_width=True):
+                             width="stretch"):
                     act(r["id"], "in_chair", me["id"])
-                if c2.button("No-show", key=f"nextns_{r['id']}", use_container_width=True):
+                if c2.button("No-show", key=f"nextns_{r['id']}", width="stretch"):
                     act(r["id"], "no_show")
         elif not in_chair:
             st.info("Nobody is waiting for you right now.")
@@ -270,13 +281,15 @@ def today_page(db, tz, profile_id, is_owner=False):
                 if w["barber_id"]:
                     line += f" (asked for {names.get(w['barber_id'], '?')})"
                 c1.caption(line)
+                if arrival(r):
+                    c1.markdown(arrival(r))
                 if score:
                     gain = round(head_start(score, settings["max_head_start"]).total_seconds() / 60)
                     c1.markdown(f":violet-badge[Priority {score}/100] :gray-badge[moved up {gain} min] "
                                 + " ".join(f":orange-badge[{n}]" for n in needs_text(w, labels).split(", ") if n))
-                if c2.button(f"Start with {me['name']}", key=f"start_{w['id']}", use_container_width=True):
+                if c2.button(f"Start with {me['name']}", key=f"start_{w['id']}", width="stretch"):
                     act(w["id"], "in_chair", me["id"])
-                if c2.button("Left / no-show", key=f"ns_{w['id']}", use_container_width=True):
+                if c2.button("Left / no-show", key=f"ns_{w['id']}", width="stretch"):
                     act(w["id"], "no_show")
 
         # ---------- This barber's booked appointments
@@ -286,10 +299,10 @@ def today_page(db, tz, profile_id, is_owner=False):
         for r in booked:
             at = datetime.fromisoformat(r["start_time"]).astimezone(tz).strftime("%H:%M")
             c1, c2, c3 = st.columns([3, 1, 1])
-            c1.write(f"**{at}** · {who(r)} · {(r.get('services') or {}).get('name', '')}")
-            if c2.button("Start", key=f"in_{r['id']}", use_container_width=True):
+            c1.markdown(f"**{at}** · {who(r)} · {(r.get('services') or {}).get('name', '')} {arrival(r)}")
+            if c2.button("Start", key=f"in_{r['id']}", width="stretch"):
                 act(r["id"], "in_chair", me["id"])
-            if c3.button("No-show", key=f"nsb_{r['id']}", use_container_width=True):
+            if c3.button("No-show", key=f"nsb_{r['id']}", width="stretch"):
                 act(r["id"], "no_show")
 
         done = [r for r in rows if r["barber_id"] == me["id"] and r["status"] in ("finished", "no_show")]
@@ -312,7 +325,7 @@ def today_page(db, tz, profile_id, is_owner=False):
                                    format_func=lambda f: f["staff_label"])
             age = st.number_input("Age, if they are 65+ or a child (optional)", min_value=0, max_value=120,
                                   value=None, step=1)
-            if st.form_submit_button("Add to queue", type="primary", use_container_width=True):
+            if st.form_submit_button("Add to queue", type="primary", width="stretch"):
                 now, _, _, _, _, free_at, blocks, _ = queue_state(db, tz)
                 _, t = next_free(free_at, blocks, service["duration_minutes"], choice["id"] if choice else None)
                 try:
@@ -330,9 +343,76 @@ def today_page(db, tz, profile_id, is_owner=False):
             st.caption("Fills today's queue with 7 made-up walk-ins, some with needs, to show how the "
                        "priority order works. They are marked as test data.")
             c1, c2 = st.columns(2)
-            if c1.button("Fill demo queue", use_container_width=True):
+            if c1.button("Fill demo queue", width="stretch"):
                 db.rpc("demo_queue", {"p_fill": True}).execute()
                 st.rerun()
-            if c2.button("Clear demo queue", use_container_width=True):
+            if c2.button("Clear demo queue", width="stretch"):
                 db.rpc("demo_queue", {"p_fill": False}).execute()
                 st.rerun()
+
+
+# ------------------------------------------------------------------ shop screen
+
+def qr_image(url):
+    """A QR code (PNG bytes) for the counter and the shop screen, or None if segno is not installed."""
+    try:
+        import io
+        import segno
+    except ImportError:
+        return None
+    buf = io.BytesIO()
+    segno.make(url, error="m").save(buf, kind="png", scale=10, border=2, dark="#111111", light="#ffffff")
+    return buf.getvalue()
+
+
+def shop_screen(db, tz, app_url):
+    """A big-screen view for a TV in the shop: who is in each chair, who is next, and a QR code to join
+    or check in. First names only, no needs and no scores, because everyone in the shop can see it."""
+    checkin_url = app_url.rstrip("/") + "/check-in"
+    st.markdown("<style>[data-testid='stMainBlockContainer'], .block-container { max-width: 1500px !important; }"
+                "</style>", unsafe_allow_html=True)
+
+    @st.fragment(run_every=10)
+    def _screen():
+        now, barbers, names, snapshot, plan, free_at, blocks, settings = queue_state(db, tz)
+        start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        rows = db.table("bookings").select("id, walk_in_name, is_walk_in, barber_id, status, profiles(full_name)") \
+            .gte("start_time", start_of_day.isoformat()).lt("start_time", (start_of_day + timedelta(days=1)).isoformat()) \
+            .in_("status", ["waiting", "in_chair"]).execute().data
+        by_id = {r["id"]: r for r in rows}
+
+        def first_name(r):
+            name = (r.get("walk_in_name") if r.get("is_walk_in") else (r.get("profiles") or {}).get("full_name")) or "Guest"
+            return html.escape((name.removeprefix("Demo: ").split() or ["Guest"])[0])
+
+        st.markdown(f'<div class="fc-screen-head"><span>CLEAR CUTS · LIVE QUEUE</span>'
+                    f'<span>{now.strftime("%H:%M")}</span></div>', unsafe_allow_html=True)
+        left, right = st.columns([2, 1], gap="large")
+        with left:
+            chairs = "".join(
+                f'<div class="fc-chair"><div class="fc-chair-b">{html.escape(b["name"])}</div><div class="fc-chair-n">'
+                + next((first_name(r) for r in rows if r["status"] == "in_chair" and r["barber_id"] == b["id"]),
+                       '<span class="fc-free">Free</span>') + "</div></div>" for b in barbers)
+            st.markdown(f'<div class="fc-chairs">{chairs}</div>', unsafe_allow_html=True)
+            waiting = priority_order([r for r in snapshot if r["status"] == "waiting"], settings["max_head_start"])
+            items = "".join(
+                f'<li><span class="fc-pos">{i}</span><span class="fc-name">{first_name(by_id.get(w["id"], {}))}</span>'
+                f'<span class="fc-eta">{wait_text(minutes_until(plan.get(w["id"], (None, now))[1], now))}</span></li>'
+                for i, w in enumerate(waiting[:8], 1))
+            st.markdown(f'<div class="fc-next"><div class="fc-next-h">UP NEXT</div><ol>'
+                        f'{items or "<li><span class=fc-name>Nobody waiting</span></li>"}</ol></div>',
+                        unsafe_allow_html=True)
+        with right:
+            shortest = 45
+            _, start = next_free(free_at, blocks, shortest)
+            st.markdown(f'<div class="fc-screen-side"><div class="fc-num">{wait_text(minutes_until(start, now))}</div>'
+                        f'<div class="fc-lbl">wait if you join now</div></div>', unsafe_allow_html=True)
+            png = qr_image(checkin_url)
+            if png:
+                st.image(png, width="stretch")
+            st.markdown('<div class="fc-scan">Scan to join the queue or check in for your booking</div>',
+                        unsafe_allow_html=True)
+            if not png:
+                st.caption(checkin_url)
+
+    _screen()

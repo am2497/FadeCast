@@ -19,7 +19,7 @@ import streamlit as st
 from supabase import create_client
 
 from insights import dashboard
-from live import public_queue, queue_summary, today_page
+from live import public_queue, queue_summary, shop_screen, today_page
 
 st.set_page_config(page_title="Fadecast · Clear Cuts", page_icon="💈", layout="centered")
 
@@ -154,7 +154,7 @@ def booking_page():
         return
     slot = st.selectbox("Time", slots, format_func=lambda t: t.strftime("%H:%M"))
 
-    if st.button("Confirm booking", type="primary", use_container_width=True):
+    if st.button("Confirm booking", type="primary", width="stretch"):
         try:
             db.table("bookings").insert({
                 "customer_id": user.id,
@@ -258,7 +258,7 @@ def all_bookings():
         "Barber": (r["barbers"] or {}).get("name", "Any"),
         "Type": "Walk-in" if r["is_walk_in"] else "Booked online",
         "Status": r["status"].replace("_", " ").capitalize(),
-    } for r in rows]), hide_index=True, use_container_width=True)
+    } for r in rows]), hide_index=True, width="stretch")
 
 
 def fetch_all(build_query, page_size=1000):
@@ -312,7 +312,7 @@ def customer_data():
         } for r in rows])
         st.write(f"**{len(bookings)} bookings** from {start.strftime('%d/%m/%Y')} to {end.strftime('%d/%m/%Y')}.")
         if not bookings.empty:
-            st.dataframe(bookings.head(20), hide_index=True, use_container_width=True)
+            st.dataframe(bookings.head(20), hide_index=True, width="stretch")
             st.caption("Showing the first 20 rows. The download has them all.")
             st.download_button("Download bookings (CSV)", bookings.to_csv(index=False).encode("utf-8-sig"),
                                file_name=f"fadecast-bookings-{start}-to-{end}.csv", mime="text/csv")
@@ -399,7 +399,7 @@ def owner_settings():
         original = pd.DataFrame(
             db.table("services").select("id, name, price, duration_minutes, active").order("id").execute().data)
         original["price"] = original["price"].astype(float)
-        edited = st.data_editor(original, key="services_editor", hide_index=True, use_container_width=True,
+        edited = st.data_editor(original, key="services_editor", hide_index=True, width="stretch",
                                 disabled=["id"], column_config={
                                     "id": None,
                                     "name": st.column_config.TextColumn("Service", required=True),
@@ -432,7 +432,7 @@ def owner_settings():
     with barbers_tab:
         st.caption("Rename a barber, or untick 'Working here' if they leave.")
         original = pd.DataFrame(db.table("barbers").select("id, name, active").order("id").execute().data)
-        edited = st.data_editor(original, key="barbers_editor", hide_index=True, use_container_width=True,
+        edited = st.data_editor(original, key="barbers_editor", hide_index=True, width="stretch",
                                 disabled=["id"], column_config={
                                     "id": None,
                                     "name": st.column_config.TextColumn("Barber", required=True, width="medium"),
@@ -478,7 +478,7 @@ def owner_settings():
             "closes": time.fromisoformat(h["closes"]) if h["closes"] else None,
             "closed": h["closed"],
         } for h in rows])
-        edited = st.data_editor(original, key="hours_editor", hide_index=True, use_container_width=True,
+        edited = st.data_editor(original, key="hours_editor", hide_index=True, width="stretch",
                                 disabled=["day_of_week", "day"], column_config={
                                     "day_of_week": None,
                                     "day": st.column_config.TextColumn("Day", width="medium"),
@@ -520,7 +520,7 @@ def priority_settings_tab():
     st.caption("Each need adds its points to the score, up to 100. Ages come from the date of birth.")
     original = pd.DataFrame(db.table("priority_factors").select("code, staff_label, weight").order("sort")
                             .execute().data)
-    edited = st.data_editor(original, key="weights_editor", hide_index=True, use_container_width=True,
+    edited = st.data_editor(original, key="weights_editor", hide_index=True, width="stretch",
                             disabled=["code", "staff_label"], column_config={
                                 "code": None,
                                 "staff_label": st.column_config.TextColumn("Need"),
@@ -539,7 +539,7 @@ def priority_settings_tab():
             c1, c2 = st.columns([4, 1], vertical_alignment="bottom")
             chosen = c1.multiselect(b["name"], codes, default=[c for c in b["specialisms"] or [] if c in codes],
                                     format_func=lambda c: label[c])
-            if c2.form_submit_button("Save", use_container_width=True):
+            if c2.form_submit_button("Save", width="stretch"):
                 db.table("barbers").update({"specialisms": chosen}).eq("id", b["id"]).execute()
                 st.session_state.flash = f"Saved {b['name']}'s specialisms."
                 st.rerun()
@@ -575,8 +575,8 @@ def about_you_page():
         st.caption("Your answers are private: only the barbers at Clear Cuts can see them, and they are not "
                    "shown to other customers. You can change or delete them on this page at any time.")
         c1, c2 = st.columns(2)
-        save = c1.form_submit_button("Save", type="primary", use_container_width=True)
-        skip = c2.form_submit_button("Skip for now" if first_time else "Cancel", use_container_width=True)
+        save = c1.form_submit_button("Save", type="primary", width="stretch")
+        skip = c2.form_submit_button("Skip for now" if first_time else "Cancel", width="stretch")
 
     if save or (skip and first_time):
         if save and chosen and not consent:
@@ -631,14 +631,14 @@ def sign_in_page():
         st.markdown('<div class="fc-wordmark">FADECAST<span>.</span></div>', unsafe_allow_html=True)
         st.header("Sign in")
         if st.secrets.get("GOOGLE_SIGN_IN", False):
-            st.link_button("Continue with Google", google_login_url(), use_container_width=True)
+            st.link_button("Continue with Google", google_login_url(), width="stretch")
             st.caption("Or use your email:")
         login_tab, signup_tab = st.tabs(["Sign in", "Create account"])
         with login_tab:
             with st.form("login", border=False):
                 email = st.text_input("Email")
                 password = st.text_input("Password", type="password")
-                if st.form_submit_button("Sign in", type="primary", use_container_width=True):
+                if st.form_submit_button("Sign in", type="primary", width="stretch"):
                     try:
                         res = db.auth.sign_in_with_password({"email": email.strip(), "password": password})
                         st.session_state.user = res.user
@@ -651,7 +651,7 @@ def sign_in_page():
                 name = st.text_input("Your name")
                 email = st.text_input("Email", key="signup_email")
                 password = st.text_input("Password (at least 6 characters)", type="password", key="signup_pw")
-                if st.form_submit_button("Create account", type="primary", use_container_width=True):
+                if st.form_submit_button("Create account", type="primary", width="stretch"):
                     if not name.strip():
                         st.error("Please enter your name.")
                     else:
@@ -666,6 +666,45 @@ def sign_in_page():
                                 st.success("Account created. Check your email to confirm it, then sign in.")
                         except Exception as e:
                             st.error(friendly(e))
+
+
+def check_in_page():
+    """Opened from the QR code on the counter: a customer taps "I'm here" for today's booking or queue place."""
+    st.header("Check in")
+    start = datetime.combine(datetime.now(LONDON).date(), time(0), LONDON)
+    rows = db.table("bookings").select("id, start_time, status, is_walk_in, checked_in_at, services(name), barbers(name)") \
+        .eq("customer_id", user.id).in_("status", ["booked", "waiting"]) \
+        .gte("start_time", start.isoformat()).lt("start_time", (start + timedelta(days=1)).isoformat()) \
+        .order("start_time").execute().data
+    if not rows:
+        st.info("You have nothing booked today.")
+        st.page_link(QUEUE_PAGE, label="Join the walk-in queue instead", icon=":material/groups:")
+        return
+    for r in rows:
+        with st.container(border=True, key=f"card_ci_{r['id']}"):
+            what = (r.get("services") or {}).get("name", "")
+            if r["is_walk_in"]:
+                st.subheader("Your place in the walk-in queue")
+                st.write(what)
+            else:
+                st.subheader(f"{datetime.fromisoformat(r['start_time']).astimezone(LONDON).strftime('%H:%M')} · {what}")
+                st.write(f"with {(r.get('barbers') or {}).get('name', 'any barber')}")
+            if r.get("checked_in_at"):
+                st.success(f"Checked in at {datetime.fromisoformat(r['checked_in_at']).astimezone(LONDON).strftime('%H:%M')}. "
+                           "Take a seat, the barber will call you.")
+            elif st.button("I'm here", key=f"ci_{r['id']}", type="primary", width="stretch"):
+                try:
+                    db.rpc("check_in", {"p_id": r["id"]}).execute()
+                    st.session_state.flash = "Thanks, you're checked in. Take a seat."
+                    st.rerun()
+                except Exception as e:
+                    st.error(getattr(e, "message", None) or str(e))
+
+
+def check_in_signed_out():
+    """The QR code opens this page; people must sign in first."""
+    st.info("Sign in to check in for your booking or to join the queue.")
+    sign_in_page()
 
 
 def log_out():
@@ -713,6 +752,24 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .fc-t td { padding: 6px 0; border-bottom: 1px solid #ececef; color: #18181b; border-left: none; border-right: none; border-top: none; }
 .fc-r { text-align: right; }
 .fc-tag { color: #8a6508; font-weight: 700; letter-spacing: .12em; font-size: .8rem; }
+.fc-screen-head { display: flex; justify-content: space-between; background: #111; color: #e0b74a; font-weight: 800;
+  letter-spacing: .14em; border-radius: 16px; padding: 14px 22px; margin-bottom: 16px; font-size: 1.2rem; }
+.fc-screen-head span:last-child { color: #fff; letter-spacing: 0; }
+.fc-chairs { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.fc-chair { flex: 1 1 140px; background: #fff; border-radius: 16px; padding: 14px 16px; box-shadow: 0 4px 16px rgba(0,0,0,.06); }
+.fc-chair-b { color: #52525b; font-weight: 700; font-size: .9rem; letter-spacing: .08em; text-transform: uppercase; }
+.fc-chair-n { font-size: 1.8rem; font-weight: 800; color: #111; }
+.fc-free { color: #15803d; }
+.fc-next { background: #fff; border-radius: 16px; padding: 14px 18px; box-shadow: 0 4px 16px rgba(0,0,0,.06); }
+.fc-next-h { color: #8a6508; font-weight: 800; letter-spacing: .14em; font-size: .85rem; margin-bottom: 6px; }
+.fc-next ol { list-style: none; padding: 0; margin: 0; }
+.fc-next li { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-bottom: 1px solid #ececef; font-size: 1.4rem; }
+.fc-pos { background: #111; color: #e0b74a; border-radius: 999px; min-width: 38px; height: 38px; display: inline-flex;
+  align-items: center; justify-content: center; font-weight: 800; font-size: 1.1rem; }
+.fc-name { font-weight: 700; flex: 1; }
+.fc-eta { color: #3f3f46; font-size: 1.1rem; }
+.fc-screen-side { background: #111; border-radius: 16px; padding: 18px; text-align: center; margin-bottom: 12px; }
+.fc-scan { text-align: center; font-weight: 700; font-size: 1.1rem; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -743,7 +800,8 @@ def customer_view():
 if not user:
     pages = [page(sign_in_page, "Sign in", ":material/login:", "sign-in", default=True),
              page(lambda: public_queue(db, LONDON, None, active_services), "Live queue", ":material/groups:",
-                  "queue")]
+                  "queue"),
+             page(check_in_signed_out, "Check in", ":material/how_to_reg:", "check-in")]
 elif role == "customer" and st.session_state.get("answers") is None:
     pages = [page(about_you_page, "About you", ":material/person:", "about-you", default=True)]
 elif role == "customer":
@@ -751,11 +809,14 @@ elif role == "customer":
                   "queue", default=True),
              page(booking_page, "Book", ":material/calendar_month:", "book"),
              page(my_bookings, "My bookings", ":material/event_available:", "my-bookings"),
+             page(check_in_page, "Check in", ":material/how_to_reg:", "check-in"),
              page(about_you_page, "About you", ":material/person:", "about-you")]
 else:
     pages = [page(lambda: today_page(db, LONDON, user.id, role == "owner"), "Today", ":material/content_cut:",
                   "today", default=True),
-             page(all_bookings, "Bookings", ":material/event_note:", "bookings")]
+             page(all_bookings, "Bookings", ":material/event_note:", "bookings"),
+             page(lambda: shop_screen(db, LONDON, st.secrets.get("APP_URL", "")), "Shop screen", ":material/tv:",
+                  "screen")]
     if role == "owner":
         pages += [page(lambda: dashboard(db, LONDON), "Dashboard", ":material/insights:", "dashboard"),
                   page(owner_settings, "Settings", ":material/settings:", "settings"),
@@ -763,15 +824,16 @@ else:
                   page(customer_view, "Customer view", ":material/smartphone:", "customer-view")]
 
 nav = st.navigation(pages, position="top")
+QUEUE_PAGE = next((p for p in pages if p.url_path == "queue"), pages[0])
 if st.session_state.pop("go_to_queue", False) and nav.url_path != "queue":
     st.switch_page(pages[0])
 
-if user:
+if user and nav.url_path != "screen":
     c1, c2 = st.columns([4, 1], vertical_alignment="center")
     c1.markdown(f'<div class="fc-bar"><span class="fc-wordmark">FADECAST<span>.</span></span>'
                 f'<span class="fc-who">{html.escape(profile.get("full_name") or user.email)} · {role}</span></div>',
                 unsafe_allow_html=True)
-    if c2.button("Log out", use_container_width=True):
+    if c2.button("Log out", width="stretch"):
         log_out()
 
 if "flash" in st.session_state:

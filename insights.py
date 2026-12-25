@@ -10,6 +10,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from logic import mape, mase, open_days, seasonal_naive
+import simulate
 
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 TEST_WEEKS = 4      # the last 4 weeks are held back to test the forecast
@@ -93,24 +94,24 @@ def revenue_tab(db, tz, today):
     fig = px.bar(per_barber, x="Barber", y="Revenue", text_auto=".0f", labels={"Revenue": "Revenue (£)"},
                  title="Revenue per barber")
     fig.update_layout(height=320, margin=dict(t=40, b=10))
-    left.plotly_chart(fig, use_container_width=True)
+    left.plotly_chart(fig, width="stretch")
     per_service = df.groupby("Service", as_index=False).agg(Customers=("Revenue", "size"), Revenue=("Revenue", "sum"))
     fig = px.bar(per_service, x="Service", y="Customers", text_auto=True, title="Customers per service")
     fig.update_layout(height=320, margin=dict(t=40, b=10))
-    right.plotly_chart(fig, use_container_width=True)
+    right.plotly_chart(fig, width="stretch")
 
     st.write("**Revenue by day**")
     by_day = df.groupby(["day", "Barber"], as_index=False)["Revenue"].sum()
     fig = px.bar(by_day, x="day", y="Revenue", color="Barber", labels={"day": "", "Revenue": "Revenue (£)"})
     fig.update_layout(height=320, margin=dict(t=10, b=10), legend_title_text="")
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     days = sorted(df["day"].unique(), reverse=True)
     pick = st.selectbox("Look at one day", days, format_func=lambda d: d.strftime("%a %d %b %Y"))
     one = df[df["day"] == pick].groupby(["Barber", "Service"], as_index=False) \
         .agg(Customers=("Revenue", "size"), Revenue=("Revenue", "sum"))
     one["Revenue"] = one["Revenue"].map(lambda v: f"£{v:,.2f}")
-    st.dataframe(one, hide_index=True, use_container_width=True)
+    st.dataframe(one, hide_index=True, width="stretch")
     st.caption("Revenue uses each service's current price, for appointments marked finished.")
 
 
@@ -140,8 +141,13 @@ def dashboard(db, tz):
     else:
         c4.metric("Wait estimate error", "–")
 
-    tab_trend, tab_revenue, tab_hours, tab_waits, tab_forecast = st.tabs(
-        ["Customers per day", "Revenue and services", "Busiest times", "Wait estimates", "Forecast"])
+    tab_trend, tab_revenue, tab_hours, tab_waits, tab_forecast, tab_sim = st.tabs(
+        ["Customers per day", "Revenue and services", "Busiest times", "Wait estimates", "Forecast",
+         "Priority test"])
+
+    # ---------- Simulation of the priority queue on made-up days (supervisor, 7 Dec: test on mock data first)
+    with tab_sim:
+        priority_test_tab(db)
 
     # ---------- Revenue per barber and bookings per service, for any date range (R07)
     with tab_revenue:
@@ -153,7 +159,7 @@ def dashboard(db, tz):
         chart["Type"] = chart["Type"].map({"online": "Booked online", "walk_ins": "Walk-in"})
         fig = px.bar(chart, x="day", y="Customers", color="Type", labels={"day": ""})
         fig.update_layout(height=360, margin=dict(t=10, b=10), legend_title_text="")
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
     # ---------- Busiest times (heatmap of weekday x hour)
     with tab_hours:
@@ -166,7 +172,7 @@ def dashboard(db, tz):
             fig = px.imshow(grid, aspect="auto", color_continuous_scale="Blues",
                             labels=dict(x="Hour of the day", y="", color="Customers"))
             fig.update_layout(height=320, margin=dict(t=10, b=10))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
             st.caption("Customers served in the last 90 days, by day and hour. Darker means busier.")
 
     # ---------- Wait estimate accuracy
@@ -183,7 +189,7 @@ def dashboard(db, tz):
             fig.add_trace(go.Scatter(x=[0, top], y=[0, top], mode="lines", name="Perfect estimate",
                                      line=dict(dash="dash", color="grey")))
             fig.update_layout(height=360, margin=dict(t=10, b=10))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
             err = waits["actual_minutes"] - waits["estimated_minutes"]
             st.caption(f"{len(waits)} walk-ins in the last 90 days. On average the estimate was off by "
                        f"{err.abs().mean():.1f} min; {(err.abs() <= 10).mean() * 100:.0f}% were within 10 minutes. "
@@ -224,20 +230,87 @@ def dashboard(db, tz):
                                  line=dict(color="#ff7f0e")))
         fig.update_layout(height=420, margin=dict(t=10, b=10), yaxis_title="Customers per day",
                           legend=dict(orientation="h", y=-0.2))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         future["Day"] = [d.strftime("%a %d %b") for d in future["day"]]
         future["Expected customers"] = future["forecast"].round().astype(int)
         # Based on the rounded number shown, so the two columns always agree
         future["Suggested barbers"] = np.clip(np.ceil(future["Expected customers"] / CUSTOMERS_PER_BARBER), 1, None).astype(int)
         st.dataframe(future[["Day", "Expected customers", "Suggested barbers"]], hide_index=True,
-                     use_container_width=True)
+                     width="stretch")
         st.caption(f"Suggested barbers assumes each barber can see about {CUSTOMERS_PER_BARBER} customers on a busy day "
                    "(the owner's figure from the interview).")
 
         st.write("**How accurate is it?** Tested on the last 4 weeks, which the model did not see.")
         scores = pd.DataFrame([{"Model": k, "MASE": round(v[0], 2), "MAPE": f"{v[1]:.1f}%"}
                                for k, v in result["scores"].items()])
-        st.dataframe(scores, hide_index=True, use_container_width=True)
+        st.dataframe(scores, hide_index=True, width="stretch")
         st.caption("MASE below 1 means better than simply guessing 'same as last week'. "
                    "MAPE is how far off the daily forecast was on average, in percent.")
+
+
+@st.cache_data(ttl=600, show_spinner="Simulating…")
+def simulate_cached(days, walk_ins, barbers, head_start, weights):
+    rows, summary = simulate.run(days=days, walk_ins=walk_ins, barbers=barbers, max_head_start=head_start,
+                                 weights=dict(weights))
+    sweep = []
+    for h in (0, 10, 20, 30, 40):
+        _, t = simulate.run(days=days, walk_ins=walk_ins, barbers=barbers, max_head_start=h, weights=dict(weights))
+        sweep.append({"Head start (min)": h, "Score 20+": t["Score 20+"]["avg_priority"],
+                      "No needs": t["No needs"]["avg_priority"], "Worst extra wait": t["Worst extra wait (min)"]})
+    return rows, summary, sweep
+
+
+def priority_test_tab(db):
+    """Serve the same made-up days twice, first come first served and with priority, and compare the waits."""
+    st.caption("Made-up walk-in days are served twice: first come, first served, and with the priority system. "
+               "This tests the rules on known data before any real customers (mock data, not real results).")
+    weights = tuple(sorted((f["code"], f["weight"]) for f in
+                           db.table("priority_factors").select("code, weight").execute().data)) \
+        or tuple(sorted(simulate.DEFAULT_WEIGHTS.items()))
+    s = db.table("priority_settings").select("max_head_start_minutes").eq("id", 1).execute().data
+    c1, c2, c3 = st.columns(3)
+    walk_ins = c1.slider("Walk-ins per day", 10, 45, 30)
+    barbers = c2.slider("Barbers", 1, 4, 3)
+    head = c3.slider("Head start (min)", 0, 60, s[0]["max_head_start_minutes"] if s else 20, step=5)
+    rows, summary, sweep = simulate_cached(200, walk_ins, barbers, head, weights)
+
+    k1, k2, k3 = st.columns(3)
+    hi, no = summary["Score 20+"], summary["No needs"]
+    k1.metric("Score 20+: average wait", f"{hi['avg_priority']:.1f} min",
+              f"{hi['avg_priority'] - hi['avg_fcfs']:+.1f} min", delta_color="inverse")
+    k2.metric("No needs: average wait", f"{no['avg_priority']:.1f} min",
+              f"{no['avg_priority'] - no['avg_fcfs']:+.1f} min", delta_color="inverse")
+    k3.metric("Worst extra wait for one person", f"{summary['Worst extra wait (min)']:.0f} min")
+
+    table = pd.DataFrame([{"Group": g, "People": v["people"],
+                           "Average wait, first come (min)": round(v["avg_fcfs"], 1),
+                           "Average wait, priority (min)": round(v["avg_priority"], 1),
+                           "90% waited less than, first come": round(v["p90_fcfs"], 1),
+                           "90% waited less than, priority": round(v["p90_priority"], 1),
+                           "Waited 10+ min longer": v["worse_by_10_plus"]}
+                          for g, v in summary.items() if isinstance(v, dict)])
+    st.dataframe(table, hide_index=True, width="stretch")
+
+    chart = table.melt(id_vars="Group", value_vars=["Average wait, first come (min)", "Average wait, priority (min)"],
+                       var_name="Rule", value_name="Average wait (min)")
+    chart["Rule"] = chart["Rule"].map({"Average wait, first come (min)": "First come, first served",
+                                       "Average wait, priority (min)": "Priority"})
+    fig = px.bar(chart, x="Group", y="Average wait (min)", color="Rule", barmode="group",
+                 color_discrete_map={"First come, first served": "#a1a1aa", "Priority": "#111111"})
+    fig.update_layout(height=320, margin=dict(t=10, b=10), legend_title_text="")
+    st.plotly_chart(fig, width="stretch")
+
+    st.write("**Trying different head starts**")
+    sw = pd.DataFrame(sweep)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=sw["Head start (min)"], y=sw["Score 20+"], name="Score 20+", mode="lines+markers",
+                             line=dict(color="#b8860b")))
+    fig.add_trace(go.Scatter(x=sw["Head start (min)"], y=sw["No needs"], name="No needs", mode="lines+markers",
+                             line=dict(color="#111111")))
+    fig.update_layout(height=300, margin=dict(t=10, b=10), xaxis_title="Head start for a score of 100 (min)",
+                      yaxis_title="Average wait (min)", legend=dict(orientation="h", y=-0.3))
+    st.plotly_chart(fig, width="stretch")
+    st.caption(f"{len(rows):,} made-up walk-ins over 200 days. Assumes walk-ins only, busier afternoons, "
+               "and about 1 in 4 people with a need. The worst extra wait is usually one person missing a "
+               "free chair and waiting for the next haircut to finish.")
