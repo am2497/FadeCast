@@ -436,7 +436,11 @@ def shop_screen(db, tz, app_url):
 
         def first_name(r):
             name = (r.get("walk_in_name") if r.get("is_walk_in") else (r.get("profiles") or {}).get("full_name")) or "Guest"
-            return html.escape((name.removeprefix("Demo: ").split() or ["Guest"])[0])
+            words = name.removeprefix("Demo: ").split() or ["Guest"]
+            # "Mrs Patel" would show only "Mrs", so a title keeps the next word with it
+            if len(words) > 1 and words[0].rstrip(".").lower() in ("mr", "mrs", "ms", "miss", "mx", "dr"):
+                return html.escape(" ".join(words[:2]))
+            return html.escape(words[0])
 
         st.markdown(f'<div class="fc-screen-head"><span>CLEAR CUTS · LIVE QUEUE</span>'
                     f'<span>{now.strftime("%H:%M")}</span></div>', unsafe_allow_html=True)
