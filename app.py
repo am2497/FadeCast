@@ -7,6 +7,8 @@ logic.py    the maths (wait estimates, forecast accuracy), tested separately
 """
 
 import base64
+import io
+import zipfile
 import html
 import re
 import hashlib
@@ -20,7 +22,8 @@ import streamlit as st
 from supabase import create_client
 
 from insights import dashboard
-from live import public_queue, queue_summary, shop_screen, today_page
+from live import public_queue, queue_summary, recent_no_shows, shop_screen, today_page
+from logic import NO_SHOW_DAYS, NO_SHOW_FLAG, flagged, ics_event
 
 st.set_page_config(page_title="Fadecast · Clear Cuts", page_icon="💈", layout="centered")
 
@@ -199,6 +202,15 @@ def my_bookings():
         title = f"{when(r['start_time'])} · {r['services']['name']} with {r['barbers']['name']}" \
                 f" · £{float(r['services']['price']):.2f}"
         with st.expander(title):
+            # Instead of reminder emails (R08, dropped because of cost): a calendar file with a 2-hour reminder
+            st.download_button("Add to my calendar", key=f"ics_{r['id']}", mime="text/calendar",
+                               file_name=f"clear-cuts-{r['id']}.ics",
+                               data=ics_event(r["id"], datetime.fromisoformat(r["start_time"]),
+                                              datetime.fromisoformat(r["end_time"]),
+                                              f"{r['services']['name']} with {r['barbers']['name']}",
+                                              "Clear Cuts barbershop",
+                                              "Booked with Fadecast. Cancel or move it in My bookings up to "
+                                              f"{CHANGE_CUTOFF_HOURS} hours before."))
             # R02: customers cannot change a booking in the last 2 hours (the database enforces this too)
             starts = datetime.fromisoformat(r["start_time"])
             if not staff and starts - datetime.now(LONDON) <= timedelta(hours=CHANGE_CUTOFF_HOURS):
@@ -246,11 +258,13 @@ def all_bookings():
     st.header("Bookings")
     start_of_today = datetime.combine(datetime.now(LONDON).date(), time(0), LONDON)
     rows = db.table("bookings").select(
-        "start_time, end_time, status, is_walk_in, walk_in_name, services(name), barbers(name), profiles(full_name)") \
+        "start_time, end_time, status, is_walk_in, walk_in_name, customer_id, services(name), barbers(name), "
+        "profiles(full_name)") \
         .gte("start_time", start_of_today.isoformat()).order("start_time").execute().data
     if not rows:
         st.caption("No bookings yet.")
         return
+    missed = recent_no_shows(db, [r["customer_id"] for r in rows], datetime.now(LONDON))
     st.dataframe(pd.DataFrame([{
         "When": when(r["start_time"]),
         "Until": datetime.fromisoformat(r["end_time"]).astimezone(LONDON).strftime("%H:%M"),
@@ -259,7 +273,11 @@ def all_bookings():
         "Barber": (r["barbers"] or {}).get("name", "Any"),
         "Type": "Walk-in" if r["is_walk_in"] else "Booked online",
         "Status": r["status"].replace("_", " ").capitalize(),
+        "Missed recently": (f"⚠ {missed[r['customer_id']]}" if flagged(missed.get(r["customer_id"], 0))
+                            else ""),
     } for r in rows]), hide_index=True, width="stretch")
+    st.caption(f"⚠ means the customer has missed {NO_SHOW_FLAG} or more appointments in the last "
+               f"{NO_SHOW_DAYS} days (R12). Worth a reminder call, not a ban.")
 
 
 def fetch_all(build_query, page_size=1000):
@@ -276,7 +294,32 @@ def fetch_all(build_query, page_size=1000):
 def customer_data():
     """R11, R18: the owner downloads the shop's data as CSV and erases a customer's record on request."""
     st.header("Customer data")
-    export_tab, erase_tab = st.tabs(["Download data (CSV)", "Erase a customer"])
+    export_tab, backup_tab, erase_tab = st.tabs(["Download data (CSV)", "Full backup", "Erase a customer"])
+
+    with backup_tab:
+        # R20: a backup the owner can keep, on top of the database host's own backups
+        st.caption("Downloads every booking and every shop setting as one ZIP file of spreadsheets (CSV). "
+                   "Keep it somewhere safe, for example once a week. Customer emails are not included.")
+        if st.button("Prepare backup"):
+            tables = {
+                "bookings": lambda: db.table("bookings").select(
+                    "id, start_time, end_time, status, is_walk_in, barber_id, service_id, created_at, "
+                    "started_at, checked_in_at, is_test").order("id"),
+                "services": lambda: db.table("services").select("*").order("id"),
+                "barbers": lambda: db.table("barbers").select("id, name, active, specialisms").order("id"),
+                "opening_hours": lambda: db.table("opening_hours").select("*").order("day_of_week"),
+                "priority_factors": lambda: db.table("priority_factors").select("*").order("sort"),
+                "priority_settings": lambda: db.table("priority_settings").select("*"),
+            }
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
+                for name, query in tables.items():
+                    data = pd.DataFrame(fetch_all(query))
+                    z.writestr(f"{name}.csv", data.to_csv(index=False))
+            st.session_state.backup = buffer.getvalue()
+        if st.session_state.get("backup"):
+            st.download_button("Download backup (ZIP)", st.session_state.backup, mime="application/zip",
+                               file_name=f"fadecast-backup-{datetime.now(LONDON):%Y-%m-%d}.zip")
 
     with export_tab:
         today = datetime.now(LONDON).date()

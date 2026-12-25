@@ -3,9 +3,11 @@
 Kept separate from the web pages so it can be tested on its own.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
+
+ZONE_UTC = timezone.utc
 
 
 # ---------------------------------------------------------------- live queue (wait estimates)
@@ -150,3 +152,42 @@ def open_days(start, end, closed_weekdays):
             days.append(d)
         d += timedelta(days=1)
     return days
+
+
+# ---------------------------------------------------------------- calendar files and no-show flags
+
+NO_SHOW_FLAG = 2       # R12: flag a customer who has missed this many appointments...
+NO_SHOW_DAYS = 90      # ...in this many days
+
+
+def ics_event(uid, start, end, title, location="Clear Cuts", description=""):
+    """An .ics calendar file for one booking, so a customer can add it to their phone's calendar.
+    This replaces reminder emails (R08), which were dropped because of cost."""
+    def stamp(t):
+        return t.astimezone(ZONE_UTC).strftime("%Y%m%dT%H%M%SZ")
+
+    def safe(text):  # .ics needs commas, semicolons and backslashes escaped
+        return str(text).replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Fadecast//Clear Cuts//EN", "BEGIN:VEVENT",
+             f"UID:fadecast-{uid}@clearcuts", f"DTSTAMP:{stamp(datetime.now(ZONE_UTC))}",
+             f"DTSTART:{stamp(start)}", f"DTEND:{stamp(end)}", f"SUMMARY:{safe(title)}",
+             f"LOCATION:{safe(location)}", f"DESCRIPTION:{safe(description)}",
+             "BEGIN:VALARM", "TRIGGER:-PT2H", "ACTION:DISPLAY", f"DESCRIPTION:{safe(title)}", "END:VALARM",
+             "END:VEVENT", "END:VCALENDAR"]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def no_show_counts(rows, now, days=NO_SHOW_DAYS):
+    """Count each customer's missed appointments in the last `days` days.
+    `rows` are bookings with customer_id, status and start_time (a datetime)."""
+    since = now - timedelta(days=days)
+    counts = {}
+    for r in rows:
+        if r.get("customer_id") and r.get("status") == "no_show" and since <= r["start_time"] <= now:
+            counts[r["customer_id"]] = counts.get(r["customer_id"], 0) + 1
+    return counts
+
+
+def flagged(count, threshold=NO_SHOW_FLAG):
+    return count >= threshold

@@ -10,7 +10,8 @@ from datetime import datetime, timedelta
 
 import streamlit as st
 
-from logic import MATCH_SLACK, MAX_HEAD_START, head_start, minutes_until, next_free, plan_queue, priority_order
+from logic import (MATCH_SLACK, MAX_HEAD_START, NO_SHOW_DAYS, flagged, head_start, minutes_until, next_free,
+                   no_show_counts, plan_queue, priority_order)
 
 
 def _ts(value, tz):
@@ -115,6 +116,14 @@ def public_queue(db, tz, user, services):
             c1.metric("People waiting", len(waiting))
             c2.metric("Wait if you come now", wait_text(minutes_until(start, now)), help="An estimate, worked out from who is in the chair and who is waiting")
         st.caption(f"Updated {now.strftime('%H:%M')}. Updates by itself.")
+        if settings["enabled"]:
+            # Tell everyone that priority exists, as the EHRC suggests for queues (Section 3 of the report)
+            with st.expander("How the queue order works"):
+                st.write("Walk-ins are seen in the order they arrive. Customers who find waiting harder, for "
+                         f"example because of a disability, a health condition or their age, can be seen up to "
+                         f"{settings['max_head_start']} minutes sooner. Booked appointments are never moved.")
+                st.write("You can tell us about anything that makes waiting harder on the About you page after "
+                         "signing in. It is optional, and only the barbers see it.")
 
         if not user:
             st.write("Sign in to join the queue from your phone.")
@@ -177,6 +186,22 @@ def needs_text(row, labels):
     return ", ".join(parts)
 
 
+def recent_no_shows(db, customer_ids, now):
+    """R12: missed appointments in the last 90 days for each of these customers."""
+    ids = sorted({c for c in customer_ids if c})
+    if not ids:
+        return {}
+    try:
+        rows = db.table("bookings").select("customer_id, status, start_time").in_("customer_id", ids) \
+            .eq("status", "no_show").gte("start_time", (now - timedelta(days=NO_SHOW_DAYS)).isoformat()) \
+            .execute().data
+    except Exception:
+        return {}
+    for r in rows:
+        r["start_time"] = datetime.fromisoformat(r["start_time"])
+    return no_show_counts(rows, now)
+
+
 def today_page(db, tz, profile_id, is_owner=False):
     """The barber's day: who is next, the walk-in queue in priority order, and adding walk-ins."""
     barbers = db.table("barbers").select("id, name, profile_id").eq("active", True).order("id").execute().data
@@ -201,6 +226,12 @@ def today_page(db, tz, profile_id, is_owner=False):
             .lt("start_time", (start_of_day + timedelta(days=1)).isoformat()) \
             .order("start_time").execute().data
         by_id = {r["id"]: r for r in rows}
+        missed = recent_no_shows(db, [r["customer_id"] for r in rows], now)
+
+        def missed_badge(r):
+            """R12: a warning on customers who often miss appointments."""
+            n = missed.get((r or {}).get("customer_id"), 0)
+            return f":red-badge[Missed {n} in {NO_SHOW_DAYS} days]" if flagged(n) else ""
 
         def who(r):
             name = r["walk_in_name"] if r["is_walk_in"] else ((r.get("profiles") or {}).get("full_name") or "Customer")
@@ -251,8 +282,8 @@ def today_page(db, tz, profile_id, is_owner=False):
                 else:
                     detail += f" · walk-in, waiting {minutes_until(now, w['created_at'])} min"
                 st.write(detail)
-                if arrival(r):
-                    st.markdown(arrival(r))
+                if arrival(r) or missed_badge(r):
+                    st.markdown(f"{arrival(r)} {missed_badge(r)}")
                 need = needs_text(r, labels)
                 if need:
                     st.markdown(" ".join(f":orange-badge[{n}]" for n in need.split(", ")))
@@ -299,7 +330,8 @@ def today_page(db, tz, profile_id, is_owner=False):
         for r in booked:
             at = datetime.fromisoformat(r["start_time"]).astimezone(tz).strftime("%H:%M")
             c1, c2, c3 = st.columns([3, 1, 1])
-            c1.markdown(f"**{at}** · {who(r)} · {(r.get('services') or {}).get('name', '')} {arrival(r)}")
+            c1.markdown(f"**{at}** · {who(r)} · {(r.get('services') or {}).get('name', '')} {arrival(r)} "
+                        f"{missed_badge(r)}")
             if c2.button("Start", key=f"in_{r['id']}", width="stretch"):
                 act(r["id"], "in_chair", me["id"])
             if c3.button("No-show", key=f"nsb_{r['id']}", width="stretch"):
