@@ -23,16 +23,51 @@ def earliest_start(free_from, minutes, blocks):
     return t
 
 
-def plan_queue(snapshot, barber_ids, now):
+# ---------------------------------------------------------------- priority system
+
+MAX_HEAD_START = 20  # minutes: a needs score of 100 counts as arriving 20 minutes earlier
+MATCH_SLACK = 15     # minutes: how much later a better-matched barber can be and still be chosen
+
+
+def head_start(score, max_head_start=MAX_HEAD_START):
+    """Turn a needs score (0-100) into a head start in minutes. 50 points = 10 minutes."""
+    score = max(0, min(100, score or 0))
+    return timedelta(minutes=score / 100 * max_head_start)
+
+
+def priority_order(waiting, max_head_start=MAX_HEAD_START):
+    """Sort the waiting walk-ins into the order they will be served.
+
+    Everyone starts from the time they arrived. A needs score moves that time earlier by up to
+    `max_head_start` minutes, as if they had arrived earlier. So:
+      * with no needs, the queue is plain first come, first served;
+      * waiting time always counts, so nobody can be overtaken by more than `max_head_start`
+        minutes of waiting, and nobody waits forever;
+      * if two people end up level, the one who arrived first goes first.
+    """
+    return sorted(waiting, key=lambda r: (r["created_at"] - head_start(r.get("priority_score"), max_head_start),
+                                          r["created_at"]))
+
+
+def best_match(needs, specialisms):
+    """How many of a customer's needs a barber is confident with."""
+    return len(set(needs or []) & set(specialisms or []))
+
+
+def plan_queue(snapshot, barber_ids, now, max_head_start=MAX_HEAD_START, specialisms=None,
+               match_slack=MATCH_SLACK):
     """Work out who each waiting walk-in will go to and when.
 
     How it works:
       1. Each barber is free now, or when the person in their chair should finish.
       2. Online bookings for the rest of today are times the barber is already taken.
-      3. Walk-ins are served in the order they arrived. Each goes to the barber they asked for,
-         or to whichever barber can start them soonest.
+      3. Walk-ins are served in priority order (see priority_order). Each goes to the barber they
+         asked for, or to whichever barber can start them soonest. If they have needs and a barber
+         is confident with them, that barber is chosen as long as it is no more than `match_slack`
+         minutes later than the soonest.
     Returns (plan, free_at, blocks): plan maps booking id -> (barber id, expected start time).
     """
+    specialisms = specialisms or {}
     free_at = {b: now for b in barber_ids}
     blocks = {b: [] for b in barber_ids}
 
@@ -48,16 +83,20 @@ def plan_queue(snapshot, barber_ids, now):
             blocks[bid].append((r["start_time"], r["end_time"]))
 
     plan = {}
-    waiting = sorted((r for r in snapshot if r["status"] == "waiting"), key=lambda r: r["created_at"])
+    waiting = priority_order([r for r in snapshot if r["status"] == "waiting"], max_head_start)
     for w in waiting:
         options = [w["barber_id"]] if w["barber_id"] in free_at else list(free_at)
         if not options:
             continue
-        best = None
-        for bid in options:
-            t = earliest_start(free_at[bid], w["duration_minutes"], blocks[bid])
-            if best is None or t < best[1]:
-                best = (bid, t)
+        starts = {bid: earliest_start(free_at[bid], w["duration_minutes"], blocks[bid]) for bid in options}
+        soonest = min(starts.values())
+        best = min(((bid, t) for bid, t in starts.items()), key=lambda x: x[1])
+        if w.get("needs") and len(options) > 1:
+            # a barber who is confident with this person's needs, if they are not much later
+            matched = [(bid, t) for bid, t in starts.items()
+                       if best_match(w["needs"], specialisms.get(bid)) and t <= soonest + timedelta(minutes=match_slack)]
+            if matched:
+                best = max(matched, key=lambda x: (best_match(w["needs"], specialisms.get(x[0])), -x[1].timestamp()))
         bid, t = best
         plan[w["id"]] = best
         free_at[bid] = t + timedelta(minutes=w["duration_minutes"])

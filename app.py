@@ -1,6 +1,6 @@
 """Fadecast - booking, live walk-in queue and demand forecasting for Clear Cuts.
 
-app.py      main page: logins, booking, cancel/move, shop settings, shop information
+app.py      pages and menus: sign-in, "About you" form, booking, cancel/move, settings, customer data
 live.py     live walk-in queue and the barber's day
 insights.py owner dashboard and Holt-Winters forecast
 logic.py    the maths (wait estimates, forecast accuracy), tested separately
@@ -9,7 +9,7 @@ logic.py    the maths (wait estimates, forecast accuracy), tested separately
 import base64
 import hashlib
 import secrets as token_maker
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
@@ -18,9 +18,9 @@ import streamlit as st
 from supabase import create_client
 
 from insights import dashboard
-from live import public_queue, today_page
+from live import public_queue, queue_summary, today_page
 
-st.set_page_config(page_title="Fadecast", page_icon="💈")
+st.set_page_config(page_title="Fadecast · Clear Cuts", page_icon="💈", layout="centered")
 
 
 def get_db():
@@ -131,6 +131,7 @@ def free_slots(barber_id, day, minutes, ignore=None):
 def booking_page():
     """R01: a customer picks a service, a barber, a day and a free time."""
     st.header("Book a cut")
+    st.caption("Pick a service, a barber and a time.")
     services = db.table("services").select("id, name, price, duration_minutes").eq("active", True) \
         .order("price").execute().data
     barbers = db.table("barbers").select("id, name").eq("active", True).order("id").execute().data
@@ -152,7 +153,7 @@ def booking_page():
         return
     slot = st.selectbox("Time", slots, format_func=lambda t: t.strftime("%H:%M"))
 
-    if st.button("Confirm booking", type="primary"):
+    if st.button("Confirm booking", type="primary", use_container_width=True):
         try:
             db.table("bookings").insert({
                 "customer_id": user.id,
@@ -180,7 +181,7 @@ def db_message(error):
 
 def my_bookings():
     """R02: the customer's upcoming bookings, each one can be cancelled or moved."""
-    st.subheader("My upcoming bookings")
+    st.header("My bookings")
     rows = db.table("bookings").select(
         "id, start_time, end_time, status, barber_id, services(name, price, duration_minutes), barbers(name)") \
         .eq("customer_id", user.id).eq("status", "booked") \
@@ -384,8 +385,12 @@ def save_changes(table, original, edited, columns, key, editor_key):
 
 def owner_settings():
     """R06: the owner manages services, prices, barbers and opening hours."""
-    st.header("Shop settings")
-    services_tab, barbers_tab, hours_tab = st.tabs(["Services", "Barbers", "Opening hours"])
+    st.header("Settings")
+    services_tab, barbers_tab, hours_tab, priority_tab = st.tabs(
+        ["Services", "Barbers", "Opening hours", "Priority queue"])
+
+    with priority_tab:
+        priority_settings_tab()
 
     # Services and prices
     with services_tab:
@@ -491,42 +496,143 @@ def owner_settings():
                              "day_of_week", "hours_editor")
 
 
-db = get_db()
-if "user" not in st.session_state:
-    finish_google_login()
-user = st.session_state.get("user")
-profile = st.session_state.get("profile")
 
-# ---------- Sidebar: log in, sign up, log out ----------
-with st.sidebar:
-    if user:
-        st.write(f"Signed in as **{profile.get('full_name') or user.email}**")
-        st.caption(f"Role: {profile['role']}")
-        if profile["role"] == "owner":
-            page = st.radio("Go to", ["Today", "Dashboard and forecast", "Bookings", "Shop settings",
-                                      "Customer data", "Make a test booking"])
-        elif profile["role"] == "barber":
-            page = st.radio("Go to", ["Today", "Bookings"])
-        if st.button("Log out"):
-            try:
-                db.auth.sign_out()
-            except Exception:
-                pass
-            for key in ("user", "profile", "db"):
-                st.session_state.pop(key, None)
+
+def priority_settings_tab():
+    """The owner tunes the priority system: on/off, maximum head start, weights and barber specialisms."""
+    s = db.table("priority_settings").select("*").eq("id", 1).execute().data[0]
+    st.caption("Walk-ins are served first come, first served. A customer's needs score (0 to 100) gives them "
+               "a head start, as if they had arrived earlier. Booked appointments are never moved.")
+    with st.form("priority_settings"):
+        enabled = st.toggle("Use the priority system", value=s["enabled"])
+        max_head = st.slider("Head start for a score of 100 (minutes)", 0, 60, s["max_head_start_minutes"], step=5,
+                             help="Nobody can be overtaken by more than this many minutes of waiting.")
+        slack = st.slider("Prefer a barber who is confident with someone's needs, if they are free within "
+                          "(minutes)", 0, 60, s["match_slack_minutes"], step=5)
+        if st.form_submit_button("Save priority settings"):
+            db.table("priority_settings").update({"enabled": enabled, "max_head_start_minutes": max_head,
+                                                  "match_slack_minutes": slack}).eq("id", 1).execute()
+            st.session_state.flash = "Priority settings saved."
             st.rerun()
-    else:
-        # One-click Google sign-in, switched on with GOOGLE_SIGN_IN = true in the secrets
+
+    st.write("**Weights (points)**")
+    st.caption("Each need adds its points to the score, up to 100. Ages come from the date of birth.")
+    original = pd.DataFrame(db.table("priority_factors").select("code, staff_label, weight").order("sort")
+                            .execute().data)
+    edited = st.data_editor(original, key="weights_editor", hide_index=True, use_container_width=True,
+                            disabled=["code", "staff_label"], column_config={
+                                "code": None,
+                                "staff_label": st.column_config.TextColumn("Need"),
+                                "weight": st.column_config.NumberColumn("Points", min_value=0, max_value=100,
+                                                                        step=1, required=True)})
+    if st.button("Save weights"):
+        save_changes("priority_factors", original, edited, ["weight"], "code", "weights_editor")
+
+    st.write("**What each barber is confident with**")
+    st.caption("Someone with these needs who asks for any barber goes to a confident barber when possible.")
+    factors = db.table("priority_factors").select("code, staff_label, automatic").order("sort").execute().data
+    codes = [f["code"] for f in factors if not f["automatic"] or f["code"] == "child"]
+    label = {f["code"]: f["staff_label"] for f in factors}
+    for b in db.table("barbers").select("id, name, specialisms").eq("active", True).order("id").execute().data:
+        with st.form(f"spec_{b['id']}", border=False):
+            c1, c2 = st.columns([4, 1], vertical_alignment="bottom")
+            chosen = c1.multiselect(b["name"], codes, default=[c for c in b["specialisms"] or [] if c in codes],
+                                    format_func=lambda c: label[c])
+            if c2.form_submit_button("Save", use_container_width=True):
+                db.table("barbers").update({"specialisms": chosen}).eq("id", b["id"]).execute()
+                st.session_state.flash = f"Saved {b['name']}'s specialisms."
+                st.rerun()
+
+
+def load_answers(user_id):
+    """The customer's answers to the About you form, or None if they have not answered yet."""
+    rows = db.table("customer_needs").select("*").eq("profile_id", user_id).execute().data
+    return rows[0] if rows else None
+
+
+def about_you_page():
+    """Alan's feedback (7 Dec): after signing in, customers answer a few questions. The answers give a
+    needs score that only staff can see. Everything except the first save button is optional."""
+    answers = st.session_state.get("answers")
+    first_time = answers is None
+    st.header("About you" if not first_time else f"Welcome, {(profile.get('full_name') or 'there').split()[0]}")
+    st.write("Two quick questions. They help the barbers look after you while you wait.")
+    factors = [f for f in db.table("priority_factors").select("code, label, automatic").order("sort")
+               .execute().data if not f["automatic"]]
+    current = (answers or {}).get("needs") or []
+    old_dob = date.fromisoformat(answers["date_of_birth"]) if answers and answers.get("date_of_birth") else None
+    today = datetime.now(LONDON).date()
+
+    with st.form("about_you", border=True):
+        dob = st.date_input("1. Your date of birth (optional)", value=old_dob, min_value=date(1910, 1, 1),
+                            max_value=today, format="DD/MM/YYYY")
+        st.write("2. Does anything make waiting in a busy shop harder for you? Tick any that apply.")
+        chosen = [f["code"] for f in factors
+                  if st.checkbox(f["label"], value=f["code"] in current, key=f"need_{f['code']}")]
+        consent = st.checkbox("I agree that the barbers can see my answers and use them to look after me "
+                              "in the queue.", value=bool(answers and answers.get("consent")))
+        st.caption("Your answers are private: only the barbers at Clear Cuts can see them, and they are not "
+                   "shown to other customers. You can change or delete them on this page at any time.")
+        c1, c2 = st.columns(2)
+        save = c1.form_submit_button("Save", type="primary", use_container_width=True)
+        skip = c2.form_submit_button("Skip for now" if first_time else "Cancel", use_container_width=True)
+
+    if save or (skip and first_time):
+        if save and chosen and not consent:
+            st.error("Please tick the box to agree, or untick your answers to question 2.")
+            return
+        row = {"profile_id": user.id, "date_of_birth": dob.isoformat() if (save and dob) else None,
+               "needs": chosen if save else [], "consent": bool(save and consent),
+               "answered_at": datetime.now(LONDON).isoformat()}
+        db.table("customer_needs").upsert(row).execute()
+        st.session_state.answers = load_answers(user.id)
+        st.session_state.flash = "Thanks, saved." if save else "No problem. You can fill this in later under About you."
+        if first_time:
+            st.session_state.go_to_queue = True  # after the first answers, take them to the queue
+        st.rerun()
+
+    if not first_time:
+        with st.expander("Delete my answers"):
+            st.caption("This removes your date of birth and needs. You will be asked again next time.")
+            if st.button("Delete my answers"):
+                db.table("customer_needs").delete().eq("profile_id", user.id).execute()
+                st.session_state.pop("answers", None)
+                st.session_state.answers_deleted = True
+                st.session_state.flash = "Your answers have been deleted."
+                st.rerun()
+
+
+def sign_in_page():
+    """The first page: sign in on one side, a short description of the app on the other."""
+    left, right = st.columns([1, 1], gap="large")
+    with right:
+        st.title("💈 Clear Cuts")
+        st.write("Book a cut online, or join the walk-in queue from your phone and see how long you will wait.")
+        summary = queue_summary(db, LONDON, active_services)
+        with st.container(border=True):
+            if summary:
+                c1, c2 = st.columns(2)
+                c1.metric("Waiting now", summary[0])
+                c2.metric("Wait now", summary[1])
+            else:
+                st.write("The shop is closed right now.")
+        with st.expander("Prices and opening hours"):
+            for s in active_services:
+                st.write(f"{s['name']}: £{float(s['price']):.0f} · {s['duration_minutes']} min")
+            for h in db.table("opening_hours").select("*").order("day_of_week").execute().data:
+                st.write(f"{DAYS[h['day_of_week']]}: " +
+                         ("Closed" if h["closed"] else f"{h['opens'][:5]}–{h['closes'][:5]}"))
+    with left:
+        st.header("Sign in")
         if st.secrets.get("GOOGLE_SIGN_IN", False):
             st.link_button("Continue with Google", google_login_url(), use_container_width=True)
             st.caption("Or use your email:")
-        login_tab, signup_tab = st.tabs(["Log in", "Sign up"])
-
+        login_tab, signup_tab = st.tabs(["Sign in", "Create account"])
         with login_tab:
-            with st.form("login"):
+            with st.form("login", border=False):
                 email = st.text_input("Email")
                 password = st.text_input("Password", type="password")
-                if st.form_submit_button("Log in"):
+                if st.form_submit_button("Sign in", type="primary", use_container_width=True):
                     try:
                         res = db.auth.sign_in_with_password({"email": email.strip(), "password": password})
                         st.session_state.user = res.user
@@ -534,95 +640,108 @@ with st.sidebar:
                         st.rerun()
                     except Exception as e:
                         st.error(friendly(e))
-
         with signup_tab:
-            with st.form("signup"):
+            with st.form("signup", border=False):
                 name = st.text_input("Your name")
-                email = st.text_input("Email")
-                password = st.text_input("Password (at least 6 characters)", type="password")
-                if st.form_submit_button("Create account"):
+                email = st.text_input("Email", key="signup_email")
+                password = st.text_input("Password (at least 6 characters)", type="password", key="signup_pw")
+                if st.form_submit_button("Create account", type="primary", use_container_width=True):
                     if not name.strip():
                         st.error("Please enter your name.")
                     else:
                         try:
-                            res = db.auth.sign_up({
-                                "email": email.strip(),
-                                "password": password,
-                                "options": {"data": {"full_name": name.strip()}},
-                            })
+                            res = db.auth.sign_up({"email": email.strip(), "password": password,
+                                                   "options": {"data": {"full_name": name.strip()}}})
                             if res.session:
                                 st.session_state.user = res.user
                                 st.session_state.profile = load_profile(res.user.id)
                                 st.rerun()
                             else:
-                                st.success("Account created. Check your email to confirm it, then log in.")
+                                st.success("Account created. Check your email to confirm it, then sign in.")
                         except Exception as e:
                             st.error(friendly(e))
 
-# ---------- Main page ----------
-st.title("💈 Fadecast")
-st.caption("Clear Cuts: online booking and live walk-in queue")
 
-if "flash" in st.session_state:
-    st.success(st.session_state.pop("flash"))
+def log_out():
+    try:
+        db.auth.sign_out()
+    except Exception:
+        pass
+    for key in ("user", "profile", "db", "answers", "answers_deleted"):
+        st.session_state.pop(key, None)
+    st.rerun()
 
-# What each role gets
+
+# Accessibility (WCAG 2.2 AA): 16px text, dark grey captions with enough contrast,
+# big buttons that are easy to tap, and a clear outline on whatever has keyboard focus
+st.markdown("""
+<style>
+html, body, .stApp { font-size: 16px; }
+.stApp p, .stApp li, .stApp label, .stApp input, .stApp textarea { font-size: 1rem; }
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p { color: #3f3f46 !important; font-size: 1rem; }
+.stButton button, .stFormSubmitButton button, .stLinkButton a, .stDownloadButton button { min-height: 44px; font-weight: 600; }
+:focus-visible { outline: 3px solid #1d4ed8 !important; outline-offset: 2px; }
+[data-testid="stMetricValue"], [data-testid="stMetricValue"] * { font-size: 1.75rem !important; font-weight: 700; white-space: normal !important; }
+</style>
+""", unsafe_allow_html=True)
+
+db = get_db()
+if "user" not in st.session_state:
+    finish_google_login()
+user = st.session_state.get("user")
+profile = st.session_state.get("profile")
 role = profile["role"] if user else None
 active_services = db.table("services").select("id, name, price, duration_minutes").eq("active", True) \
     .order("price").execute().data
 
-if role in ("owner", "barber"):
-    if page == "Today":
-        today_page(db, LONDON, user.id)
-    elif page == "Dashboard and forecast":
-        dashboard(db, LONDON)
-    elif page == "Bookings":
-        all_bookings()
-    elif page == "Shop settings":
-        owner_settings()
-    elif page == "Customer data":
-        customer_data()
-    else:
-        booking_page()
-        my_bookings()
-        public_queue(db, LONDON, user, active_services)
-    st.stop()  # staff pages end here; the shop information below is for customers
+if role == "customer" and "answers" not in st.session_state and not st.session_state.get("answers_deleted"):
+    st.session_state.answers = load_answers(user.id)
 
-if role == "customer":
+
+def page(fn, title, icon, path, default=False):
+    return st.Page(fn, title=title, icon=icon, url_path=path, default=default)
+
+
+def customer_view():
+    """What a customer sees, for the owner to make test bookings."""
     public_queue(db, LONDON, user, active_services)
-    st.divider()
     booking_page()
     my_bookings()
-    st.divider()
+
+
+if not user:
+    pages = [page(sign_in_page, "Sign in", ":material/login:", "sign-in", default=True),
+             page(lambda: public_queue(db, LONDON, None, active_services), "Live queue", ":material/groups:",
+                  "queue")]
+elif role == "customer" and st.session_state.get("answers") is None:
+    pages = [page(about_you_page, "About you", ":material/person:", "about-you", default=True)]
+elif role == "customer":
+    pages = [page(lambda: public_queue(db, LONDON, user, active_services), "Queue", ":material/groups:",
+                  "queue", default=True),
+             page(booking_page, "Book", ":material/calendar_month:", "book"),
+             page(my_bookings, "My bookings", ":material/event_available:", "my-bookings"),
+             page(about_you_page, "About you", ":material/person:", "about-you")]
 else:
-    public_queue(db, LONDON, None, active_services)
-    st.info("Log in or sign up using the menu on the left to book a cut or join the queue from your phone.")
-    st.divider()
+    pages = [page(lambda: today_page(db, LONDON, user.id, role == "owner"), "Today", ":material/content_cut:",
+                  "today", default=True),
+             page(all_bookings, "Bookings", ":material/event_note:", "bookings")]
+    if role == "owner":
+        pages += [page(lambda: dashboard(db, LONDON), "Dashboard", ":material/insights:", "dashboard"),
+                  page(owner_settings, "Settings", ":material/settings:", "settings"),
+                  page(customer_data, "Customer data", ":material/folder_shared:", "customer-data"),
+                  page(customer_view, "Customer view", ":material/smartphone:", "customer-view")]
 
-# Services and prices
-st.subheader("Services")
-services = db.table("services").select("name, price, duration_minutes").eq("active", True).order("price").execute().data
-if services:
-    df = pd.DataFrame(services)
-    df["price"] = df["price"].map(lambda p: f"£{float(p):.2f}")
-    df["duration_minutes"] = df["duration_minutes"].map(lambda m: f"{m} min")
-    st.dataframe(df.rename(columns={"name": "Service", "price": "Price", "duration_minutes": "Time"}),
-                 hide_index=True, use_container_width=True)
-else:
-    st.info("No services yet.")
+nav = st.navigation(pages, position="top")
+if st.session_state.pop("go_to_queue", False) and nav.url_path != "queue":
+    st.switch_page(pages[0])
 
-# Barbers
-st.subheader("Our barbers")
-barbers = db.table("barbers").select("name").eq("active", True).order("id").execute().data
-st.write(", ".join(b["name"] for b in barbers) if barbers else "No barbers yet.")
+if user:
+    c1, c2 = st.columns([4, 1], vertical_alignment="center")
+    c1.caption(f"💈 Fadecast · signed in as {profile.get('full_name') or user.email}")
+    if c2.button("Log out", use_container_width=True):
+        log_out()
 
-# Opening hours
-st.subheader("Opening hours")
-hours = db.table("opening_hours").select("*").order("day_of_week").execute().data
-rows = []
-for h in hours:
-    if h["closed"]:
-        rows.append({"Day": DAYS[h["day_of_week"]], "Hours": "Closed"})
-    else:
-        rows.append({"Day": DAYS[h["day_of_week"]], "Hours": f"{h['opens'][:5]} – {h['closes'][:5]}"})
-st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+if "flash" in st.session_state:
+    st.success(st.session_state.pop("flash"))
+
+nav.run()

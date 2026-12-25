@@ -14,6 +14,7 @@ from logic import mape, mase, open_days, seasonal_naive
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 TEST_WEEKS = 4      # the last 4 weeks are held back to test the forecast
 FUTURE_DAYS = 28    # how far ahead to forecast: 4 weeks (R10)
+CUSTOMERS_PER_BARBER = 10  # the owner (interview, 30 Nov 2026): one barber can serve about 10 on a busy day
 
 
 @st.cache_data(ttl=600, show_spinner="Running the forecast…")
@@ -228,10 +229,11 @@ def dashboard(db, tz):
         future["Day"] = [d.strftime("%a %d %b") for d in future["day"]]
         future["Expected customers"] = future["forecast"].round().astype(int)
         # Based on the rounded number shown, so the two columns always agree
-        future["Suggested barbers"] = np.clip(np.ceil(future["Expected customers"] / 7), 1, None).astype(int)
+        future["Suggested barbers"] = np.clip(np.ceil(future["Expected customers"] / CUSTOMERS_PER_BARBER), 1, None).astype(int)
         st.dataframe(future[["Day", "Expected customers", "Suggested barbers"]], hide_index=True,
                      use_container_width=True)
-        st.caption("Suggested barbers assumes each barber can see about 7 customers a day.")
+        st.caption(f"Suggested barbers assumes each barber can see about {CUSTOMERS_PER_BARBER} customers on a busy day "
+                   "(the owner's figure from the interview).")
 
         st.write("**How accurate is it?** Tested on the last 4 weeks, which the model did not see.")
         scores = pd.DataFrame([{"Model": k, "MASE": round(v[0], 2), "MAPE": f"{v[1]:.1f}%"}
