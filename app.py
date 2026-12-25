@@ -8,6 +8,7 @@ logic.py    the maths (wait estimates, forecast accuracy), tested separately
 
 import base64
 import html
+import re
 import hashlib
 import secrets as token_maker
 from datetime import date, datetime, time, timedelta
@@ -518,21 +519,48 @@ def priority_settings_tab():
 
     st.write("**Weights (points)**")
     st.caption("Each need adds its points to the score, up to 100. Ages come from the date of birth.")
-    original = pd.DataFrame(db.table("priority_factors").select("code, staff_label, weight").order("sort")
+    original = pd.DataFrame(db.table("priority_factors").select("code, staff_label, weight, active").order("sort")
                             .execute().data)
     edited = st.data_editor(original, key="weights_editor", hide_index=True, width="stretch",
                             disabled=["code", "staff_label"], column_config={
                                 "code": None,
                                 "staff_label": st.column_config.TextColumn("Need"),
                                 "weight": st.column_config.NumberColumn("Points", min_value=0, max_value=100,
-                                                                        step=1, required=True)})
+                                                                        step=1, required=True),
+                                "active": st.column_config.CheckboxColumn("In use")})
     if st.button("Save weights"):
-        save_changes("priority_factors", original, edited, ["weight"], "code", "weights_editor")
+        save_changes("priority_factors", original, edited, ["weight", "active"], "code", "weights_editor")
+
+    # Alan (7 Dec): if a new kind of need comes up, the shop must be able to tell the system
+    with st.form("add_need", clear_on_submit=True):
+        st.write("**Add a new need**")
+        label = st.text_input("What customers see", placeholder="e.g. I use a hearing aid or cochlear implant")
+        c1, c2 = st.columns([3, 1])
+        short = c1.text_input("Short name for staff", placeholder="e.g. Hearing aid")
+        points = c2.number_input("Points", min_value=0, max_value=100, value=5, step=1)
+        if st.form_submit_button("Add need"):
+            if not label.strip() or not short.strip():
+                st.error("Please fill in both names.")
+            else:
+                code = re.sub(r"[^a-z0-9]+", "_", short.strip().lower()).strip("_")[:30] or "need"
+                existing = {f["code"] for f in db.table("priority_factors").select("code").execute().data}
+                base, n = code, 2
+                while code in existing:
+                    code, n = f"{base}_{n}", n + 1
+                top = max([f["sort"] for f in db.table("priority_factors").select("sort").execute().data] or [0])
+                try:
+                    db.table("priority_factors").insert({"code": code, "label": label.strip(),
+                                                         "staff_label": short.strip(), "weight": int(points),
+                                                         "automatic": False, "sort": top + 1}).execute()
+                    st.session_state.flash = f"Added the need '{short.strip()}' ({int(points)} points)."
+                    st.rerun()
+                except Exception as e:
+                    st.error(getattr(e, "message", None) or str(e))
 
     st.write("**What each barber is confident with**")
     st.caption("Someone with these needs who asks for any barber goes to a confident barber when possible.")
-    factors = db.table("priority_factors").select("code, staff_label, automatic").order("sort").execute().data
-    codes = [f["code"] for f in factors if not f["automatic"] or f["code"] == "child"]
+    factors = db.table("priority_factors").select("code, staff_label, automatic, active").order("sort").execute().data
+    codes = [f["code"] for f in factors if f["active"] and (not f["automatic"] or f["code"] == "child")]
     label = {f["code"]: f["staff_label"] for f in factors}
     for b in db.table("barbers").select("id, name, specialisms").eq("active", True).order("id").execute().data:
         with st.form(f"spec_{b['id']}", border=False):
@@ -558,8 +586,8 @@ def about_you_page():
     first_time = answers is None
     st.header("About you" if not first_time else f"Welcome, {(profile.get('full_name') or 'there').split()[0]}")
     st.write("Two quick questions. They help the barbers look after you while you wait.")
-    factors = [f for f in db.table("priority_factors").select("code, label, automatic").order("sort")
-               .execute().data if not f["automatic"]]
+    factors = [f for f in db.table("priority_factors").select("code, label, automatic, active").order("sort")
+               .execute().data if not f["automatic"] and f["active"]]
     current = (answers or {}).get("needs") or []
     old_dob = date.fromisoformat(answers["date_of_birth"]) if answers and answers.get("date_of_birth") else None
     today = datetime.now(LONDON).date()
@@ -723,7 +751,7 @@ st.markdown("""
 <style>
 html, body, .stApp { font-size: 16px; }
 .stApp p, .stApp li, .stApp label, .stApp input, .stApp textarea { font-size: 1rem; }
-[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p { color: #3f3f46 !important; font-size: 1rem; }
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p { color: #3f3f46 !important; font-size: 1rem; opacity: 1 !important; }
 .stButton button, .stFormSubmitButton button, .stLinkButton a, .stDownloadButton button {
   min-height: 44px; font-weight: 600; border-radius: 10px; }
 :focus-visible { outline: 3px solid #1d4ed8 !important; outline-offset: 2px; }

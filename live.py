@@ -313,8 +313,8 @@ def today_page(db, tz, profile_id, is_owner=False):
 
     # ---------- Add a walk-in who came through the door
     with st.expander("Add a walk-in"):
-        factors = [f for f in db.table("priority_factors").select("code, staff_label, automatic").order("sort")
-                   .execute().data if not f["automatic"] or f["code"] == "child"]
+        factors = [f for f in db.table("priority_factors").select("code, staff_label, automatic, active").order("sort")
+                   .execute().data if f["active"] and (not f["automatic"] or f["code"] == "child")]
         with st.form("add_walk_in", clear_on_submit=True, border=False):
             name = st.text_input("Name (first name is fine)")
             c1, c2 = st.columns(2)

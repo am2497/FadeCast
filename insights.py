@@ -265,8 +265,8 @@ def priority_test_tab(db):
     """Serve the same made-up days twice, first come first served and with priority, and compare the waits."""
     st.caption("Made-up walk-in days are served twice: first come, first served, and with the priority system. "
                "This tests the rules on known data before any real customers (mock data, not real results).")
-    weights = tuple(sorted((f["code"], f["weight"]) for f in
-                           db.table("priority_factors").select("code, weight").execute().data)) \
+    weights = tuple(sorted((f["code"], f["weight"] if f["active"] else 0) for f in
+                           db.table("priority_factors").select("code, weight, active").execute().data)) \
         or tuple(sorted(simulate.DEFAULT_WEIGHTS.items()))
     s = db.table("priority_settings").select("max_head_start_minutes").eq("id", 1).execute().data
     c1, c2, c3 = st.columns(3)
