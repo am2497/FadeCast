@@ -109,7 +109,7 @@ def public_queue(db, tz, user, services):
         waiting = [r for r in snapshot if r["status"] == "waiting"]
         shortest = min(s["duration_minutes"] for s in services)
         bid, start = next_free(free_at, blocks, shortest)
-        with st.container(border=True):
+        with st.container(border=True, key="card_summary"):
             c1, c2 = st.columns(2)
             c1.metric("People waiting", len(waiting))
             c2.metric("Wait if you come now", wait_text(minutes_until(start, now)), help="An estimate, worked out from who is in the chair and who is waiting")
@@ -124,7 +124,7 @@ def public_queue(db, tz, user, services):
             order = [r["id"] for r in priority_order(waiting, settings["max_head_start"])]
             position = order.index(mine["id"]) + 1
             b, t = plan.get(mine["id"], (None, now))
-            with st.container(border=True):
+            with st.container(border=True, key="card_mine"):
                 st.subheader(f"You are number {position}")
                 st.write(f"Expected wait: **{wait_text(minutes_until(t, now))}**"
                          + (f" with {names[b]}." if b in names else "."))
@@ -220,8 +220,8 @@ def today_page(db, tz, profile_id, is_owner=False):
         # ---------- R21: the next customer at the top, with one big button (R22)
         if in_chair:
             r = in_chair[0]
-            with st.container(border=True):
-                st.caption("IN THE CHAIR")
+            with st.container(border=True, key="card_chair"):
+                st.markdown('<div class="fc-tag">IN THE CHAIR</div>', unsafe_allow_html=True)
                 st.subheader(who(r))
                 st.write((r.get("services") or {}).get("name", ""))
                 if st.button("Finished", key=f"fin_{r['id']}", type="primary", use_container_width=True):
@@ -233,8 +233,8 @@ def today_page(db, tz, profile_id, is_owner=False):
                        if w["id"] in plan and plan[w["id"]][0] == me["id"]]
         if candidates and not in_chair:
             at, kind, r, w = min(candidates, key=lambda c: c[0])
-            with st.container(border=True):
-                st.caption("NEXT UP")
+            with st.container(border=True, key="card_next"):
+                st.markdown('<div class="fc-tag">NEXT UP</div>', unsafe_allow_html=True)
                 st.subheader(who(r))
                 detail = (r.get("services") or {}).get("name", "")
                 if kind == "booked":
@@ -244,7 +244,7 @@ def today_page(db, tz, profile_id, is_owner=False):
                 st.write(detail)
                 need = needs_text(r, labels)
                 if need:
-                    st.write(f"♿ **Needs:** {need}")
+                    st.markdown(" ".join(f":orange-badge[{n}]" for n in need.split(", ")))
                 c1, c2 = st.columns([3, 1])
                 if c1.button(f"Start with {me['name']}", key=f"next_{r['id']}", type="primary",
                              use_container_width=True):
@@ -262,7 +262,7 @@ def today_page(db, tz, profile_id, is_owner=False):
             r = by_id.get(w["id"], {})
             b, t = plan.get(w["id"], (None, now))
             score = w.get("priority_score") or 0
-            with st.container(border=True):
+            with st.container(border=True, key=f"card_q_{w['id']}"):
                 c1, c2 = st.columns([3, 2])
                 c1.markdown(f"**{pos}. {who(r) if r else 'Walk-in'}** · {(r.get('services') or {}).get('name', '')}")
                 line = (f"Waiting {minutes_until(now, w['created_at'])} min · expected "
@@ -272,7 +272,8 @@ def today_page(db, tz, profile_id, is_owner=False):
                 c1.caption(line)
                 if score:
                     gain = round(head_start(score, settings["max_head_start"]).total_seconds() / 60)
-                    c1.caption(f"Priority {score}/100 · moved up {gain} min · {needs_text(w, labels)}")
+                    c1.markdown(f":violet-badge[Priority {score}/100] :gray-badge[moved up {gain} min] "
+                                + " ".join(f":orange-badge[{n}]" for n in needs_text(w, labels).split(", ") if n))
                 if c2.button(f"Start with {me['name']}", key=f"start_{w['id']}", use_container_width=True):
                     act(w["id"], "in_chair", me["id"])
                 if c2.button("Left / no-show", key=f"ns_{w['id']}", use_container_width=True):

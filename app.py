@@ -7,6 +7,7 @@ logic.py    the maths (wait estimates, forecast accuracy), tested separately
 """
 
 import base64
+import html
 import hashlib
 import secrets as token_maker
 from datetime import date, datetime, time, timedelta
@@ -606,23 +607,28 @@ def sign_in_page():
     """The first page: sign in on one side, a short description of the app on the other."""
     left, right = st.columns([1, 1], gap="large")
     with right:
-        st.title("💈 Clear Cuts")
-        st.write("Book a cut online, or join the walk-in queue from your phone and see how long you will wait.")
         summary = queue_summary(db, LONDON, active_services)
-        with st.container(border=True):
-            if summary:
-                c1, c2 = st.columns(2)
-                c1.metric("Waiting now", summary[0])
-                c2.metric("Wait now", summary[1])
-            else:
-                st.write("The shop is closed right now.")
-        with st.expander("Prices and opening hours"):
-            for s in active_services:
-                st.write(f"{s['name']}: £{float(s['price']):.0f} · {s['duration_minutes']} min")
-            for h in db.table("opening_hours").select("*").order("day_of_week").execute().data:
-                st.write(f"{DAYS[h['day_of_week']]}: " +
-                         ("Closed" if h["closed"] else f"{h['opens'][:5]}–{h['closes'][:5]}"))
+        if summary:
+            stats = (f'<div class="fc-stats"><div><span class="fc-num">{summary[0]}</span>'
+                     f'<span class="fc-lbl">waiting now</span></div><div><span class="fc-num">{html.escape(summary[1])}'
+                     f'</span><span class="fc-lbl">wait if you come now</span></div></div>')
+        else:
+            stats = '<div class="fc-stats"><div><span class="fc-lbl">The shop is closed right now. You can still book.</span></div></div>'
+        st.markdown(f"""<div class="fc-hero">
+<div class="fc-eyebrow">CLEAR CUTS · BARBERSHOP</div>
+<h1>Fresh cuts, no guesswork.</h1>
+<p>Book online, or join the walk-in queue from your phone and see how long you will wait.</p>
+{stats}
+</div>""", unsafe_allow_html=True)
+        rows = "".join(f"<tr><td>{html.escape(s['name'])}</td><td>{s['duration_minutes']} min</td>"
+                       f"<td class='fc-r'>£{float(s['price']):.0f}</td></tr>" for s in active_services)
+        hours = "".join(f"<tr><td>{DAYS[h['day_of_week']]}</td><td colspan='2' class='fc-r'>"
+                        + ("Closed" if h["closed"] else f"{h['opens'][:5]}–{h['closes'][:5]}") + "</td></tr>"
+                        for h in db.table("opening_hours").select("*").order("day_of_week").execute().data)
+        st.markdown(f"""<div class="fc-card"><div class="fc-h">Prices</div><table class="fc-t">{rows}</table>
+<div class="fc-h">Opening hours</div><table class="fc-t">{hours}</table></div>""", unsafe_allow_html=True)
     with left:
+        st.markdown('<div class="fc-wordmark">FADECAST<span>.</span></div>', unsafe_allow_html=True)
         st.header("Sign in")
         if st.secrets.get("GOOGLE_SIGN_IN", False):
             st.link_button("Continue with Google", google_login_url(), use_container_width=True)
@@ -679,9 +685,34 @@ st.markdown("""
 html, body, .stApp { font-size: 16px; }
 .stApp p, .stApp li, .stApp label, .stApp input, .stApp textarea { font-size: 1rem; }
 [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p { color: #3f3f46 !important; font-size: 1rem; }
-.stButton button, .stFormSubmitButton button, .stLinkButton a, .stDownloadButton button { min-height: 44px; font-weight: 600; }
+.stButton button, .stFormSubmitButton button, .stLinkButton a, .stDownloadButton button {
+  min-height: 44px; font-weight: 600; border-radius: 10px; }
 :focus-visible { outline: 3px solid #1d4ed8 !important; outline-offset: 2px; }
 [data-testid="stMetricValue"], [data-testid="stMetricValue"] * { font-size: 1.75rem !important; font-weight: 700; white-space: normal !important; }
+h1, h2, h3 { letter-spacing: -0.02em; }
+/* cards: every bordered container and form becomes a white card with a soft shadow */
+[class*="st-key-card"], [data-testid="stForm"] {
+  background: #ffffff; border-radius: 16px !important; box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 4px 16px rgba(0,0,0,.05); }
+[data-testid="stForm"] { padding: 18px 20px !important; border: 1px solid #e4e4e7 !important; }
+.st-key-card_next, .st-key-card_mine, .st-key-card_chair { border-left: 6px solid #b8860b !important; }
+.fc-wordmark { font-weight: 800; letter-spacing: .18em; font-size: 1.05rem; color: #111; }
+.fc-wordmark span { color: #b8860b; }
+.fc-bar { display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; }
+.fc-who { color: #3f3f46; font-size: .95rem; }
+.fc-hero { background: #111111; color: #ffffff; border-radius: 20px; padding: 28px 26px; margin-bottom: 14px; }
+.fc-hero h1 { color: #ffffff; font-size: 2rem; line-height: 1.15; margin: 6px 0 10px; padding: 0; }
+.fc-hero p { color: #e4e4e7; margin: 0 0 18px; }
+.fc-eyebrow { color: #e0b74a; font-weight: 700; letter-spacing: .14em; font-size: .8rem; }
+.fc-stats { display: flex; gap: 28px; flex-wrap: wrap; border-top: 1px solid #333; padding-top: 16px; }
+.fc-stats div { display: flex; flex-direction: column; }
+.fc-num { color: #e0b74a; font-size: 1.9rem; font-weight: 800; line-height: 1.1; }
+.fc-lbl { color: #e4e4e7; font-size: .9rem; }
+.fc-card { background: #fff; border-radius: 16px; padding: 18px 20px; box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 4px 16px rgba(0,0,0,.05); }
+.fc-h { font-weight: 700; margin: 4px 0 6px; }
+.fc-t { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+.fc-t td { padding: 6px 0; border-bottom: 1px solid #ececef; color: #18181b; border-left: none; border-right: none; border-top: none; }
+.fc-r { text-align: right; }
+.fc-tag { color: #8a6508; font-weight: 700; letter-spacing: .12em; font-size: .8rem; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -737,7 +768,9 @@ if st.session_state.pop("go_to_queue", False) and nav.url_path != "queue":
 
 if user:
     c1, c2 = st.columns([4, 1], vertical_alignment="center")
-    c1.caption(f"💈 Fadecast · signed in as {profile.get('full_name') or user.email}")
+    c1.markdown(f'<div class="fc-bar"><span class="fc-wordmark">FADECAST<span>.</span></span>'
+                f'<span class="fc-who">{html.escape(profile.get("full_name") or user.email)} · {role}</span></div>',
+                unsafe_allow_html=True)
     if c2.button("Log out", use_container_width=True):
         log_out()
 
