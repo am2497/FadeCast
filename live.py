@@ -10,8 +10,8 @@ from datetime import datetime, timedelta
 
 import streamlit as st
 
-from logic import (MATCH_SLACK, MAX_HEAD_START, NO_SHOW_DAYS, flagged, head_start, minutes_until, next_free,
-                   no_show_counts, plan_queue, priority_order)
+from logic import (MATCH_SLACK, MAX_HEAD_START, NO_SHOW_DAYS, apply_pace, flagged, head_start, minutes_until,
+                   next_free, no_show_counts, plan_queue, priority_order, usable_paces)
 
 
 def _ts(value, tz):
@@ -59,13 +59,26 @@ def factor_labels(db):
         return {}
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def _paces(_db):
+    try:
+        return usable_paces(_db.rpc("barber_pace", {"p_days": 60}).execute().data)
+    except Exception:
+        return {}  # before sql/15 is applied, or if the database is waking up: use the planned lengths
+
+
+def barber_paces(db):
+    """How fast each barber really is, learned from the last 60 days of finished haircuts (RQ2)."""
+    return _paces(db)
+
+
 def queue_state(db, tz):
     """Everything the queue screens need: queue rows, barbers, the plan and the time now."""
     now = datetime.now(tz)
     barbers = db.table("barbers").select("id, name, specialisms").eq("active", True).order("id").execute().data
     names = {b["id"]: b["name"] for b in barbers}
     settings = priority_settings(db)
-    snapshot = load_queue(db, tz)
+    snapshot = apply_pace(load_queue(db, tz), barber_paces(db))
     plan, free_at, blocks = plan_queue(snapshot, list(names), now, settings["max_head_start"],
                                        {b["id"]: b.get("specialisms") or [] for b in barbers},
                                        settings["match_slack"])
@@ -138,7 +151,10 @@ def public_queue(db, tz, user, services):
                 st.subheader(f"You are number {position}")
                 st.write(f"Expected wait: **{wait_text(minutes_until(t, now))}**"
                          + (f" with {names[b]}." if b in names else "."))
-                st.caption("Please stay nearby. The barber will call you.")
+                st.caption("Please stay nearby. The barber will call you. Your wait can change a little if someone "
+                           "who finds waiting harder arrives, but never by more than "
+                           f"{settings['max_head_start']} minutes in total." if settings["enabled"]
+                           else "Please stay nearby. The barber will call you.")
                 if st.button("Leave the queue"):
                     try:
                         db.rpc("cancel_booking", {"p_id": mine["id"]}).execute()
@@ -291,7 +307,10 @@ def today_page(db, tz, profile_id, is_owner=False):
                 if c1.button(f"Start with {me['name']}", key=f"next_{r['id']}", type="primary",
                              width="stretch"):
                     act(r["id"], "in_chair", me["id"])
-                if c2.button("No-show", key=f"nextns_{r['id']}", width="stretch"):
+                # a booked customer can only be a no-show once their time has come (found in test T25)
+                early = kind == "booked" and at > now
+                if c2.button("No-show", key=f"nextns_{r['id']}", width="stretch", disabled=early,
+                             help="Available from the booking time" if early else None):
                     act(r["id"], "no_show")
         elif not in_chair:
             st.info("Nobody is waiting for you right now.")
@@ -334,7 +353,9 @@ def today_page(db, tz, profile_id, is_owner=False):
                         f"{missed_badge(r)}")
             if c2.button("Start", key=f"in_{r['id']}", width="stretch"):
                 act(r["id"], "in_chair", me["id"])
-            if c3.button("No-show", key=f"nsb_{r['id']}", width="stretch"):
+            early = datetime.fromisoformat(r["start_time"]).astimezone(tz) > now
+            if c3.button("No-show", key=f"nsb_{r['id']}", width="stretch", disabled=early,
+                         help="Available from the booking time" if early else None):
                 act(r["id"], "no_show")
 
         done = [r for r in rows if r["barber_id"] == me["id"] and r["status"] in ("finished", "no_show")]

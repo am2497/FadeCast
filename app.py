@@ -7,6 +7,7 @@ logic.py    the maths (wait estimates, forecast accuracy), tested separately
 """
 
 import base64
+import random
 import io
 import zipfile
 import html
@@ -43,7 +44,7 @@ _reload_changed_modules()
 
 from insights import dashboard  # noqa: E402
 from live import public_queue, queue_summary, recent_no_shows, shop_screen, today_page  # noqa: E402
-from logic import NO_SHOW_DAYS, NO_SHOW_FLAG, flagged, ics_event  # noqa: E402
+from logic import NO_SHOW_DAYS, NO_SHOW_FLAG, agreement, flagged, ics_event, make_pair, who_goes_first  # noqa: E402
 
 st.set_page_config(page_title="Fadecast · Clear Cuts", page_icon="💈", layout="centered")
 
@@ -574,9 +575,15 @@ def priority_settings_tab():
                              help="Nobody can be overtaken by more than this many minutes of waiting.")
         slack = st.slider("Prefer a barber who is confident with someone's needs, if they are free within "
                           "(minutes)", 0, 60, s["match_slack_minutes"], step=5)
+        # "Go live": hide the made-up test data from the dashboard and forecast without deleting it
+        test_data = st.toggle("Include the made-up test data in the dashboard and forecast",
+                              value=s.get("include_test_data", True), disabled="include_test_data" not in s,
+                              help="Switch this off when the real trial starts. Nothing is deleted.")
         if st.form_submit_button("Save priority settings"):
-            db.table("priority_settings").update({"enabled": enabled, "max_head_start_minutes": max_head,
-                                                  "match_slack_minutes": slack}).eq("id", 1).execute()
+            changes = {"enabled": enabled, "max_head_start_minutes": max_head, "match_slack_minutes": slack}
+            if "include_test_data" in s:
+                changes["include_test_data"] = test_data
+            db.table("priority_settings").update(changes).eq("id", 1).execute()
             st.session_state.flash = "Priority settings saved."
             st.rerun()
 
@@ -634,6 +641,66 @@ def priority_settings_tab():
                 db.table("barbers").update({"specialisms": chosen}).eq("id", b["id"]).execute()
                 st.session_state.flash = f"Saved {b['name']}'s specialisms."
                 st.rerun()
+
+
+def weight_check_page():
+    """The barbers check the weights: for pairs of made-up walk-ins they say who should go first,
+    and Fadecast shows how often the priority rule agrees with them (validating the weights)."""
+    st.header("Check the weights")
+    st.caption("Two made-up customers are waiting. Who should go first? Answer as you would in the shop. "
+               "Your answers show whether the points for each need feel right.")
+    settings = db.table("priority_settings").select("*").eq("id", 1).execute().data[0]
+    factors = [f for f in db.table("priority_factors").select("code, staff_label, weight, active").execute().data
+               if f["active"] and f["weight"]]
+    if len(factors) < 2:
+        st.info("At least two needs with points are needed.")
+        return
+    if "weight_pair" not in st.session_state:
+        st.session_state.weight_pair = make_pair(random.Random(), factors, settings["max_head_start_minutes"])
+    a, b = st.session_state.weight_pair
+    cols = st.columns(2)
+    for col, person, name in ((cols[0], a, "Customer A"), (cols[1], b, "Customer B")):
+        with col.container(border=True, key=f"card_{name[-1].lower()}"):
+            st.subheader(name)
+            st.write(f"Has waited **{person['waited']} min**")
+            st.write(", ".join(person["labels"]) if person["labels"] else "No needs mentioned")
+    choice = None
+    c1, c2, c3 = st.columns(3)
+    if c1.button("A first", type="primary", width="stretch"):
+        choice = "a"
+    if c2.button("B first", type="primary", width="stretch"):
+        choice = "b"
+    if c3.button("Either, it's even", width="stretch"):
+        choice = "same"
+    if choice:
+        system = who_goes_first(a, b, settings["max_head_start_minutes"])
+        try:
+            db.table("weight_checks").insert({"profile_id": user.id, "person_a": a, "person_b": b,
+                                              "choice": choice, "system_choice": system}).execute()
+        except Exception as e:
+            st.error("Could not save the answer: " + (getattr(e, "message", None) or str(e)))
+            return
+        st.session_state.flash = ("Saved. Fadecast agrees with you." if choice == system else
+                                  "Saved. Fadecast would have chosen differently: "
+                                  + {"a": "A first", "b": "B first", "same": "either"}[system] + ".")
+        del st.session_state.weight_pair
+        st.rerun()
+
+    try:
+        checks = db.table("weight_checks").select("choice, system_choice, person_a, person_b").execute().data
+    except Exception:
+        checks = []
+    if checks:
+        share, disagreed = agreement(checks)
+        st.divider()
+        st.metric("Answers that agree with the priority rule", f"{share * 100:.0f}%",
+                  help=f"Out of {len(checks)} answers from all staff")
+        if disagreed:
+            st.write("**Needs involved where staff disagreed**")
+            st.dataframe(pd.DataFrame(sorted(disagreed.items(), key=lambda x: -x[1]),
+                                      columns=["Need", "Disagreements"]), hide_index=True, width="stretch")
+            st.caption("A need that appears often here may have too many or too few points. "
+                       "The owner can change the points in Settings, Priority queue.")
 
 
 def load_answers(user_id):
@@ -907,7 +974,8 @@ else:
                   "today", default=True),
              page(all_bookings, "Bookings", ":material/event_note:", "bookings"),
              page(lambda: shop_screen(db, LONDON, st.secrets.get("APP_URL", "")), "Shop screen", ":material/tv:",
-                  "screen")]
+                  "screen"),
+             page(weight_check_page, "Check the weights", ":material/balance:", "check-weights")]
     if role == "owner":
         pages += [page(lambda: dashboard(db, LONDON), "Dashboard", ":material/insights:", "dashboard"),
                   page(owner_settings, "Settings", ":material/settings:", "settings"),

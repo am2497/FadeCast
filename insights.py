@@ -9,7 +9,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from logic import mape, mase, open_days, seasonal_naive
+from logic import PACE_LIMITS, PACE_MIN_HAIRCUTS, mape, mase, open_days, seasonal_naive
 import simulate
 
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -141,9 +141,15 @@ def dashboard(db, tz):
     else:
         c4.metric("Wait estimate error", "–")
 
-    tab_trend, tab_revenue, tab_hours, tab_waits, tab_forecast, tab_sim = st.tabs(
+    if not use_test_data(db):
+        st.caption("Showing real data only: the made-up test data is switched off in Settings.")
+    tab_trend, tab_revenue, tab_hours, tab_waits, tab_forecast, tab_fair, tab_sim = st.tabs(
         ["Customers per day", "Revenue and services", "Busiest times", "Wait estimates", "Forecast",
-         "Priority test"])
+         "Priority fairness", "Priority test"])
+
+    # ---------- RQ5 on recorded data: did customers with needs really wait less, and did others pay for it?
+    with tab_fair:
+        fairness_tab(db)
 
     # ---------- Simulation of the priority queue on made-up days (supervisor, 7 Dec: test on mock data first)
     with tab_sim:
@@ -194,6 +200,7 @@ def dashboard(db, tz):
             st.caption(f"{len(waits)} walk-ins in the last 90 days. On average the estimate was off by "
                        f"{err.abs().mean():.1f} min; {(err.abs() <= 10).mean() * 100:.0f}% were within 10 minutes. "
                        "Dots on the dashed line were spot on.")
+        pace_table(db)
 
     # ---------- Forecast (RQ3)
     with tab_forecast:
@@ -247,6 +254,60 @@ def dashboard(db, tz):
         st.dataframe(scores, hide_index=True, width="stretch")
         st.caption("MASE below 1 means better than simply guessing 'same as last week'. "
                    "MAPE is how far off the daily forecast was on average, in percent.")
+
+
+def use_test_data(db):
+    try:
+        return bool(db.rpc("use_test_data", {}).execute().data)
+    except Exception:
+        return True
+
+
+def pace_table(db):
+    """How long each barber really takes compared with the planned length (learned haircut times, RQ2)."""
+    try:
+        rows = db.rpc("barber_pace", {"p_days": 60}).execute().data
+        names = {b["id"]: b["name"] for b in db.table("barbers").select("id, name").execute().data}
+    except Exception:
+        return
+    if not rows:
+        return
+    st.write("**How long each barber really takes** (last 60 days)")
+    st.dataframe(pd.DataFrame([{
+        "Barber": names.get(r["barber_id"], "?"),
+        "Finished haircuts": r["haircuts"],
+        "Compared with the planned length": f"{(float(r['pace']) - 1) * 100:+.0f}%",
+        "Used for wait estimates": "Yes" if r["haircuts"] >= PACE_MIN_HAIRCUTS and
+                                   PACE_LIMITS[0] <= float(r["pace"]) <= PACE_LIMITS[1] else "Not yet",
+    } for r in rows]), hide_index=True, width="stretch")
+    st.caption(f"Once a barber has {PACE_MIN_HAIRCUTS} or more finished haircuts, the live queue uses their real pace "
+               "instead of the planned 45 or 60 minutes, so wait estimates improve as the shop uses Fadecast.")
+
+
+def fairness_tab(db):
+    """RQ5: real waits of walk-ins grouped by needs score, from the recorded estimates and start times."""
+    days = st.select_slider("Period", [30, 60, 90, 180], value=90, format_func=lambda d: f"Last {d} days",
+                            key="fair_days")
+    try:
+        rows = db.rpc("priority_fairness", {"p_days": days}).execute().data
+    except Exception:
+        st.info("The fairness report needs the latest database update (sql/15_improvements.sql).")
+        return
+    if not rows:
+        st.caption("No walk-ins with a recorded start time in this period.")
+        return
+    table = pd.DataFrame(rows).rename(columns={"needs_group": "Group", "walk_ins": "Walk-ins",
+                                               "average_wait": "Average wait (min)",
+                                               "median_wait": "Middle wait (min)",
+                                               "longest_wait": "Longest wait (min)"})
+    st.dataframe(table, hide_index=True, width="stretch")
+    fig = px.bar(table, x="Group", y="Average wait (min)", text="Average wait (min)")
+    fig.update_layout(height=300, margin=dict(t=10, b=10))
+    st.plotly_chart(fig, width="stretch")
+    st.caption("Real waits of walk-ins, from joining the queue to sitting in the chair. If the priority system works "
+               "as designed, customers with a score of 20+ wait a little less, and everyone else waits only slightly "
+               "longer. Compare with the Priority test tab, which shows the same thing on made-up days."
+               + (" Includes the made-up test data, whose waits are random." if use_test_data(db) else ""))
 
 
 @st.cache_data(ttl=600, show_spinner="Simulating…")

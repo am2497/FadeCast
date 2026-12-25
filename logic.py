@@ -191,3 +191,73 @@ def no_show_counts(rows, now, days=NO_SHOW_DAYS):
 
 def flagged(count, threshold=NO_SHOW_FLAG):
     return count >= threshold
+
+
+# ---------------------------------------------------------------- learned haircut times (RQ2)
+
+PACE_MIN_HAIRCUTS = 10        # use a barber's real pace only once there are this many finished haircuts
+PACE_LIMITS = (0.6, 1.6)      # and ignore anything outside this range as a sign of bad data
+
+
+def usable_paces(rows, min_haircuts=PACE_MIN_HAIRCUTS, limits=PACE_LIMITS):
+    """From barber_pace rows ({barber_id, pace, haircuts}) keep the paces that can be trusted.
+    A pace of 1.10 means the barber usually takes 10% longer than the planned length."""
+    out = {}
+    for r in rows or []:
+        pace = float(r.get("pace") or 0)
+        if (r.get("haircuts") or 0) >= min_haircuts and limits[0] <= pace <= limits[1]:
+            out[r["barber_id"]] = pace
+    return out
+
+
+def apply_pace(snapshot, paces):
+    """Stretch or shrink each queue entry's length by its barber's real pace.
+    Entries with no barber yet ('any barber') keep the planned length."""
+    for r in snapshot:
+        pace = paces.get(r.get("barber_id"))
+        if pace and r.get("duration_minutes"):
+            r["planned_minutes"] = r["duration_minutes"]
+            r["duration_minutes"] = max(5, round(r["duration_minutes"] * pace))
+    return snapshot
+
+
+# ---------------------------------------------------------------- the barbers' weight check
+
+def who_goes_first(a, b, max_head_start=MAX_HEAD_START):
+    """'a', 'b' or 'same': which of two waiting walk-ins the priority rule serves first.
+    Each person is {waited (minutes), score}."""
+    ka = -a["waited"] - head_start(a["score"], max_head_start).total_seconds() / 60
+    kb = -b["waited"] - head_start(b["score"], max_head_start).total_seconds() / 60
+    if abs(ka - kb) < 0.5:
+        return "same"
+    return "a" if ka < kb else "b"
+
+
+def make_pair(rng, factors, max_head_start=MAX_HEAD_START):
+    """Two made-up walk-ins for the weight check: one with a need, one without or with another need,
+    with waits chosen so that the choice is not obvious (the gap is within the head start)."""
+    needs = [f for f in factors if f.get("weight")]
+    first = rng.choice(needs)
+    second = rng.choice([f for f in needs if f["code"] != first["code"]] + [None, None])
+    gap = rng.randint(2, max(3, max_head_start))
+    base = rng.randint(5, 25)
+    a = {"needs": [first["code"]], "labels": [first["staff_label"]], "score": first["weight"], "waited": base}
+    b = {"needs": [second["code"]] if second else [], "labels": [second["staff_label"]] if second else [],
+         "score": second["weight"] if second else 0, "waited": base + gap}
+    if rng.random() < 0.5:
+        a, b = b, a
+    return a, b
+
+
+def agreement(checks):
+    """Share of the barbers' choices that match the priority rule, and the needs where they disagreed."""
+    if not checks:
+        return 0.0, {}
+    agree = sum(c["choice"] == c["system_choice"] for c in checks)
+    disagreed = {}
+    for c in checks:
+        if c["choice"] != c["system_choice"]:
+            for person in (c["person_a"], c["person_b"]):
+                for label in person.get("labels") or ["No needs"]:
+                    disagreed[label] = disagreed.get(label, 0) + 1
+    return agree / len(checks), disagreed
