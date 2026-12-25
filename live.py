@@ -151,9 +151,9 @@ def public_queue(db, tz, user, services):
                 st.subheader(f"You are number {position}")
                 st.write(f"Expected wait: **{wait_text(minutes_until(t, now))}**"
                          + (f" with {names[b]}." if b in names else "."))
-                st.caption("Please stay nearby. The barber will call you. Your wait can change a little if someone "
-                           "who finds waiting harder arrives, but never by more than "
-                           f"{settings['max_head_start']} minutes in total." if settings["enabled"]
+                st.caption("Please stay nearby. The barber will call you. Your wait can change a little: someone "
+                           "who finds waiting harder may be seen before you, but only if they arrived within "
+                           f"{settings['max_head_start']} minutes of you." if settings["enabled"]
                            else "Please stay nearby. The barber will call you.")
                 if st.button("Leave the queue"):
                     try:
