@@ -21,9 +21,29 @@ import pandas as pd
 import streamlit as st
 from supabase import create_client
 
-from insights import dashboard
-from live import public_queue, queue_summary, recent_no_shows, shop_screen, today_page
-from logic import NO_SHOW_DAYS, NO_SHOW_FLAG, flagged, ics_event
+import importlib
+import os
+import sys
+
+
+def _reload_changed_modules():
+    """After new code is saved, the running server may still hold the old copies of our own files.
+    Load any of them again if the file has changed since it was loaded (oldest dependency first)."""
+    for name in ("logic", "simulate", "live", "insights"):
+        module = sys.modules.get(name)
+        if module is None or not getattr(module, "__file__", None):
+            continue
+        changed = os.path.getmtime(module.__file__)
+        if changed > getattr(module, "_fadecast_loaded", 0):
+            module = importlib.reload(module)
+            module._fadecast_loaded = changed
+
+
+_reload_changed_modules()
+
+from insights import dashboard  # noqa: E402
+from live import public_queue, queue_summary, recent_no_shows, shop_screen, today_page  # noqa: E402
+from logic import NO_SHOW_DAYS, NO_SHOW_FLAG, flagged, ics_event  # noqa: E402
 
 st.set_page_config(page_title="Fadecast · Clear Cuts", page_icon="💈", layout="centered")
 
